@@ -310,7 +310,10 @@ def _classify_with_rules(query: str) -> IntentResponse:
     scores: Dict[str, float] = {}
     for intent, keywords in KEYWORD_INTENT_MAP.items():
         score = sum(1 for kw in keywords if kw in q) / max(len(keywords), 1)
-        scores[intent] = score
+        # Only consider intents with at least one real keyword match. Otherwise
+        # `max()` would return the first key (SLA) for unrelated queries.
+        if score > 0:
+            scores[intent] = score
 
     # Also check for entity-based intent boosts
     if entities.get("shipment_id"):

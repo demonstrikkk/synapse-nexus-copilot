@@ -135,10 +135,15 @@ async def health():
     }
 
 
+@app.get("/health")
+async def health_alias():
+    """Convenience alias: probes sometimes hit /health instead of /api/health."""
+    return await health()
+
+
 @app.get("/api/mcp/tools")
 async def get_mcp_tools():
     return await list_all_tools()
-
 
 @app.get("/api/mcp/circuits")
 def get_circuits():
