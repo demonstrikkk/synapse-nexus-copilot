@@ -113,9 +113,20 @@ curl -s -X POST http://127.0.0.1:8000/api/benchmark/compare \
   -d '{"shipment_id":"SHP-9042"}'
 ```
 
-Expected: `sample_size = 15`, `warmup_runs = 2`, composed `tool_calls = 1`,
-granular `tool_calls >= 5`, deterministic `http_calls = 3`, with median/P95
-latency and payload bytes for each path.
+The composed path is the Synapse Custom-generated tool
+(`resolve_delayed_shipment_sla_plan`); the granular path chains shipment,
+policies, tickets, and per-customer lookups. Verified on this machine:
+
+| Path | Tool calls | Median | Payload |
+|---|---|---|---|
+| Synapse composed tool | 1 | ~55 ms | ~1.1 KB |
+| Granular tools | 7 | ~87 ms | ~4.4 KB |
+| Direct HTTP baseline | 3 | — | — |
+
+Response includes `sample_size = 15`, `warmup_runs = 2`,
+`speedup_vs_granular ≈ 1.59`, `call_reduction_pct ≈ 85.7`, plus P90/P95/P99 and
+failure rates. The composed tool is read-only; any mutation it informs still
+goes through the HMAC-signed manager approval boundary.
 
 ---
 

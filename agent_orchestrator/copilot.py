@@ -1181,14 +1181,14 @@ async def run_track2_benchmark(
 ) -> Dict[str, Any]:
     """
     Track 2 scientific 3-way warm benchmark (2 warmup runs + N=15 measured runs):
-    composed smart tool vs granular tools vs direct deterministic HTTP.
+    the single Synapse Custom-composed tool vs many granular tools vs direct HTTP.
     """
     warmup = 2
     runs = 15
     for _ in range(warmup):
         await call_mcp_tool(
-            "smart-workflows", "resolve_delayed_shipment_sla_workflow",
-            {"shipment_id": shipment_id, "confirmed": False},
+            "custom-sla-plan", "resolve_delayed_shipment_sla_plan",
+            {"shipment_id": shipment_id},
         )
         await call_mcp_tool("orders-auto", "get_shipment_details", {"shipment_id": shipment_id})
         await call_mcp_tool("support-auto", "list_sla_policies", {})
@@ -1202,8 +1202,8 @@ async def run_track2_benchmark(
         st: List[Dict[str, Any]] = []
         t0 = time.perf_counter()
         s_res = await call_mcp_tool(
-            "smart-workflows", "resolve_delayed_shipment_sla_workflow",
-            {"shipment_id": shipment_id, "confirmed": False}, st,
+            "custom-sla-plan", "resolve_delayed_shipment_sla_plan",
+            {"shipment_id": shipment_id}, st,
         )
         smart_latencies.append(round((time.perf_counter() - t0) * 1000, 1))
         smart_bytes = sum(e["bytes"] for e in st)
@@ -1265,7 +1265,10 @@ async def run_track2_benchmark(
             "failures": smart_failures,
             "success_rate": round((1 - smart_failures / max(runs, 1)) * 100, 1),
             "payload_bytes": smart_bytes,
-            "has_approval_gate": True,
+            "has_approval_gate": False,
+            "generated_by": "synapse-cli-custom",
+            "read_only": True,
+            "mutation_gate": "control_plane_hmac_approval",
         },
         "granular_tools": {
             "tool_calls": granular_calls,
@@ -1278,6 +1281,7 @@ async def run_track2_benchmark(
             "failures": granular_failures,
             "success_rate": round((1 - granular_failures / max(runs, 1)) * 100, 1),
             "payload_bytes": granular_bytes,
+            "has_approval_gate": False,
         },
         "deterministic_baseline": {
             "http_calls": 3,
@@ -1292,7 +1296,12 @@ async def run_track2_benchmark(
             "payload_bytes": det_bytes,
         },
         "tradeoff": (
-            "One composed, approval-gated tool reduces orchestration calls and payload volume "
-            "versus many granular calls, while preserving deterministic policy enforcement."
+            "One Synapse Custom-composed read-only tool replaces a multi-call orchestration "
+            "loop, reducing tool calls and payload volume. Any resulting mutation still passes "
+            "through the control plane's HMAC-signed, RBAC-gated approval boundary."
+        ),
+        "speedup_vs_granular": round(granular_med / smart_med, 2) if smart_med else 0.0,
+        "call_reduction_pct": (
+            round((1 - 1 / granular_calls) * 100, 1) if granular_calls > 1 else 0.0
         ),
     }
