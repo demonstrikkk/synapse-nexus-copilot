@@ -1,5 +1,10 @@
 # Synapse Nexus - Current Project Status & Architecture
 
+> **Historical snapshot.** For verified setup, commands, and test status, use
+> [README.md](README.md), [QUICK_START.md](QUICK_START.md), and
+> [docs/SYNAPSE_BUILD.md](docs/SYNAPSE_BUILD.md). Current acceptance:
+> `pytest tests/test_end_to_end.py` → **8 passed**.
+
 ## 📊 Executive Summary
 
 **Current State:** Advanced Prototype → Production-Ready Transformation in Progress  

@@ -1,5 +1,13 @@
 # 🎉 Synapse Nexus - Implementation Complete
 
+> **Historical log — not the current spec.** This file records an earlier
+> implementation phase and contains stale numbers and design descriptions.
+> The verified, current behaviour is documented in
+> [README.md](README.md), [QUICK_START.md](QUICK_START.md),
+> [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md), and
+> [docs/SYNAPSE_BUILD.md](docs/SYNAPSE_BUILD.md).
+> Current acceptance status: `pytest tests/test_end_to_end.py` → **8 passed**.
+
 ## ✅ All Tasks Completed Successfully
 
 **Date:** 2024-12-19  

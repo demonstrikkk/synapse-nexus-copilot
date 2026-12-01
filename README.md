@@ -98,6 +98,7 @@ pytest -v tests/test_end_to_end.py
 ```
 
 ## Documentation
+- [Demo Script (Track 3 walkthrough)](docs/DEMO_SCRIPT.md)
 - [Architecture Deep Dive](docs/ARCHITECTURE.md)
 - [Synapse CLI Build Provenance](docs/SYNAPSE_BUILD.md)
 - [Security, RBAC & Idempotency](docs/SECURITY_AND_COMPLIANCE.md)
