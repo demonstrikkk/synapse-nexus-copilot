@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "repo_hash": "350049297bd4a55524e50c1b1849616b29968c3fe8d70288000e089c976c9728",
+  "language": "python",
+  "framework": "fastapi",
+  "package_import_root": "main",
+  "captured_functions": false,
+  "files": {
+    "db.py": {
+      "sha": "8a946e48a6b2dffb9c7c272b7be655fad7b1944831e5db71febd01c9476d0dec",
+      "endpoints": [],
+      "functions": []
+    },
+    "undefined": {}
+  },
+  "lines_scanned": 382,
+  "updated_at": 1796098215296
+}

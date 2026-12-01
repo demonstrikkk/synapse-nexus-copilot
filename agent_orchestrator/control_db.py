@@ -1,0 +1,252 @@
+"""
+Synapse Control Plane Persistence Layer (SQLite WAL + Foreign Keys + Schema Versioning).
+"""
+import hashlib
+import json
+import os
+import sqlite3
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict
+
+from .auth import hash_password
+
+DEFAULT_CONTROL_DB = Path(__file__).resolve().parents[1] / "data" / "synapse_control.db"
+
+
+def get_control_db_path() -> Path:
+    env_p = os.environ.get("SYNAPSE_CONTROL_DB_PATH")
+    return Path(env_p) if env_p else DEFAULT_CONTROL_DB
+
+
+def get_conn() -> sqlite3.Connection:
+    p = get_control_db_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(p), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode = WAL;")
+    conn.execute("PRAGMA foreign_keys = ON;")
+    return conn
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def sha256_json(obj: Any) -> str:
+    canonical = json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str)
+    return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def init_control_db() -> None:
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            applied_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS users (
+            user_id TEXT PRIMARY KEY,
+            username TEXT UNIQUE NOT NULL,
+            display_name TEXT NOT NULL,
+            role TEXT NOT NULL,
+            password_hash TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS integrations (
+            integration_id TEXT PRIMARY KEY,
+            display_name TEXT NOT NULL,
+            version TEXT NOT NULL,
+            transport TEXT NOT NULL,
+            status TEXT NOT NULL,
+            capabilities_json TEXT NOT NULL,
+            allowed_operations_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS candidate_routes (
+            route_id TEXT PRIMARY KEY,
+            service TEXT NOT NULL,
+            method TEXT NOT NULL,
+            path TEXT NOT NULL,
+            handler TEXT NOT NULL,
+            docstring TEXT NOT NULL,
+            status TEXT NOT NULL,
+            approved_by TEXT,
+            discovered_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS investigations (
+            investigation_id TEXT PRIMARY KEY,
+            query TEXT NOT NULL,
+            intent TEXT NOT NULL,
+            headline TEXT NOT NULL,
+            answer TEXT NOT NULL,
+            status TEXT NOT NULL,
+            confidence REAL NOT NULL,
+            data_json TEXT NOT NULL,
+            limitations_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS findings (
+            finding_id TEXT PRIMARY KEY,
+            investigation_id TEXT NOT NULL REFERENCES investigations(investigation_id) ON DELETE CASCADE,
+            finding_type TEXT NOT NULL,
+            fact_category TEXT NOT NULL,
+            severity TEXT NOT NULL,
+            claim TEXT NOT NULL,
+            risk_score REAL NOT NULL,
+            risk_breakdown_json TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS evidence_records (
+            evidence_id TEXT PRIMARY KEY,
+            investigation_id TEXT NOT NULL REFERENCES investigations(investigation_id) ON DELETE CASCADE,
+            source_system TEXT NOT NULL,
+            source_endpoint TEXT NOT NULL,
+            source_record_id TEXT NOT NULL,
+            retrieved_at TEXT NOT NULL,
+            source_updated_at TEXT,
+            freshness TEXT NOT NULL,
+            retrieval_status TEXT NOT NULL,
+            provenance TEXT NOT NULL,
+            schema_version TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            observed_json TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS approvals (
+            approval_id TEXT PRIMARY KEY,
+            execution_id TEXT NOT NULL,
+            investigation_id TEXT,
+            workflow_name TEXT NOT NULL,
+            requested_by TEXT NOT NULL,
+            approved_by TEXT,
+            approver_role TEXT,
+            summary TEXT NOT NULL,
+            planned_actions_json TEXT NOT NULL,
+            action_hash TEXT NOT NULL,
+            approval_signature TEXT NOT NULL,
+            data_version TEXT NOT NULL,
+            idempotency_key TEXT UNIQUE NOT NULL,
+            status TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            decided_at TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS workflow_executions (
+            execution_id TEXT PRIMARY KEY,
+            investigation_id TEXT,
+            approval_id TEXT REFERENCES approvals(approval_id),
+            workflow_name TEXT NOT NULL,
+            status TEXT NOT NULL,
+            steps_json TEXT NOT NULL,
+            verification_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS execution_events (
+            event_id TEXT PRIMARY KEY,
+            execution_id TEXT NOT NULL,
+            sequence INTEGER NOT NULL,
+            event_type TEXT NOT NULL,
+            timestamp TEXT NOT NULL,
+            payload_json TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS audit_events (
+            audit_id TEXT PRIMARY KEY,
+            actor TEXT NOT NULL,
+            actor_role TEXT NOT NULL,
+            action TEXT NOT NULL,
+            resource TEXT NOT NULL,
+            outcome TEXT NOT NULL,
+            details_json TEXT NOT NULL,
+            timestamp TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS automation_state (
+            state_key TEXT PRIMARY KEY,
+            state_value TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        """
+    )
+
+    if cur.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 0:
+        cur.execute("INSERT INTO schema_migrations VALUES (3, ?)", (utc_now(),))
+
+    if cur.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
+        now = utc_now()
+        cur.executemany(
+            "INSERT INTO users VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                ("USR-001", "maya.lin", "Maya Lin (Ops Manager)", "operations_manager", hash_password("ops-manager-2026"), now),
+                ("USR-002", "arjun.mehta", "Arjun Mehta (Finance Approver)", "finance_approver", hash_password("finance-2026"), now),
+                ("USR-003", "junior.analyst", "Alex Rivera (Analyst)", "analyst", hash_password("analyst-2026"), now),
+            ],
+        )
+
+    if cur.execute("SELECT COUNT(*) FROM integrations").fetchone()[0] == 0:
+        now = utc_now()
+        cur.executemany(
+            "INSERT INTO integrations VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                ("orders-auto", "Nexus Orders & Supply Chain ERP", "1.4.2", "stdio", "ACTIVE", json.dumps(["shipments.read", "orders.read", "customers.read", "inventory.read", "reorders.create"]), json.dumps(["read", "approved_write"]), now),
+                ("support-auto", "Pulse Support Desk & SLA Engine", "2.1.0", "stdio", "ACTIVE", json.dumps(["tickets.read", "sla.read", "tickets.escalate", "credits.issue"]), json.dumps(["read", "approved_write"]), now),
+                ("smart-workflows", "Synapse Composed Business Workflows", "2.0.0", "stdio", "ACTIVE", json.dumps(["sla.mitigate", "inventory.restock"]), json.dumps(["read", "approved_write"]), now),
+            ],
+        )
+
+    conn.commit()
+    conn.close()
+
+
+def record_audit(actor: str, actor_role: str, action: str, resource: str, outcome: str, details: Dict[str, Any]) -> None:
+    conn = get_conn()
+    audit_id = f"AUD-{uuid.uuid4().hex[:8].upper()}"
+    conn.execute(
+        "INSERT INTO audit_events VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (audit_id, actor, actor_role, action, resource, outcome, json.dumps(details, default=str), utc_now()),
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_automation_state() -> Dict[str, Any]:
+    conn = get_conn()
+    rows = conn.execute("SELECT state_key, state_value FROM automation_state").fetchall()
+    conn.close()
+    return {r["state_key"]: r["state_value"] for r in rows}
+
+
+def set_automation_state(key: str, value: Any) -> None:
+    conn = get_conn()
+    now = utc_now()
+    conn.execute(
+        "INSERT OR REPLACE INTO automation_state VALUES (?, ?, ?)",
+        (key, json.dumps(value, default=str), now),
+    )
+    conn.commit()
+    conn.close()
+
+
+def append_execution_event(execution_id: str, sequence: int, event_type: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    conn = get_conn()
+    ts = utc_now()
+    event_id = f"EVT-{execution_id}-{sequence:03d}"
+    conn.execute(
+        "INSERT OR REPLACE INTO execution_events VALUES (?, ?, ?, ?, ?, ?)",
+        (event_id, execution_id, sequence, event_type, ts, json.dumps(payload, default=str)),
+    )
+    conn.commit()
+    conn.close()
+    return {"event_id": event_id, "execution_id": execution_id, "sequence": sequence, "event_type": event_type, "timestamp": ts, "payload": payload}

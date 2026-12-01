@@ -1,0 +1,4 @@
+{"type":"session_open","session_id":"sess_f00580b0_mx46b8v2_a08891","mode":"auto","repo_hash":"f519861924c7b999f3c72d8c28764298f69965ca1611036030a118ec142f1298","working_dir":"C:\\Users\\asus\\Downloads\\synapse-nexus-copilot\\services\\support_desk","cli_version":"0.1.9","started_at":1796097894304,"deadline_at":1796098494304}
+{"type":"file_scanned","path":"db.py","sha":"e50d0ed5f938c2c28643170f6fcc9777cca904e12c966988091bbe510135d1a2","endpoints":[],"functions":[],"scanned_at":1796097894412,"elapsed_ms":104}
+{"type":"file_scanned","at":1796097894413,"_truncated":true,"note":"record exceeded 3072B before appending"}
+{"type":"session_done","endpoints_count":9,"functions_count":0,"at":1796097894422}

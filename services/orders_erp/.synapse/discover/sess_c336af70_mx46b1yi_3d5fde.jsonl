@@ -1,0 +1,4 @@
+{"type":"session_open","session_id":"sess_c336af70_mx46b1yi_3d5fde","mode":"auto","repo_hash":"350049297bd4a55524e50c1b1849616b29968c3fe8d70288000e089c976c9728","working_dir":"C:\\Users\\asus\\Downloads\\synapse-nexus-copilot\\services\\orders_erp","cli_version":"0.1.9","started_at":1796097885359,"deadline_at":1796098485359}
+{"type":"file_scanned","path":"db.py","sha":"8a946e48a6b2dffb9c7c272b7be655fad7b1944831e5db71febd01c9476d0dec","endpoints":[],"functions":[],"scanned_at":1796097885543,"elapsed_ms":180}
+{"type":"file_scanned","at":1796097885544,"_truncated":true,"note":"record exceeded 3072B before appending"}
+{"type":"session_done","endpoints_count":12,"functions_count":0,"at":1796097885555}
