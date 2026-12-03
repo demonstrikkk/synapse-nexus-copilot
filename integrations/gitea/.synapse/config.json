@@ -1,0 +1,21 @@
+{
+  "initialized": true,
+  "version": "1.0.0",
+  "mode": "hosted",
+  "created_at": "2026-12-03T19:45:37.896Z",
+  "last_updated": "2026-12-03T20:06:25.838Z",
+  "hosted_servers": {
+    "https://api.synapse.2ndbrainlabs.ai": {
+      "nexus-gitea-cloud": {
+        "id": "cfc83ea4-9dba-4c95-b80b-f40a30a91354",
+        "created_at": "2026-12-03T19:58:52.349Z",
+        "updated_at": "2026-12-03T19:58:52.349Z"
+      },
+      "nexus-gitea": {
+        "id": "6d230682-de3d-40b6-8c88-c2c5586af779",
+        "created_at": "2026-12-03T20:06:25.837Z",
+        "updated_at": "2026-12-03T20:06:25.837Z"
+      }
+    }
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "project_name": "dolibarr",
+  "directory_count": 1,
+  "file_count": 2,
+  "total_lines_analyzed": 302,
+  "module_count": 2,
+  "class_count": 0,
+  "function_count": 20,
+  "method_count": 0,
+  "total_callable_count": 20,
+  "languages": {
+    "Python": 2
+  },
+  "unsupported_languages": {},
+  "modules": [
+    {
+      "name": "main",
+      "file": "C:\\Users\\asus\\Downloads\\synapse-nexus-copilot\\integrations\\dolibarr\\main.py",
+      "classes": 0,
+      "functions": 11,
+      "imports": 5
+    },
+    {
+      "name": "synapse_auto_server",
+      "file": "C:\\Users\\asus\\Downloads\\synapse-nexus-copilot\\integrations\\dolibarr\\synapse_auto_server.py",
+      "classes": 0,
+      "functions": 9,
+      "imports": 4
+    }
+  ]
+}

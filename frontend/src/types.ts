@@ -1,142 +1,430 @@
-export interface CircuitBreakerStat {
-  server: string;
-  state: 'CLOSED' | 'OPEN' | 'HALF_OPEN';
-  total_calls: number;
-  errors: number;
-  consecutive_failures: number;
-  last_latency_ms: number;
-  avg_latency_ms: number;
-  last_error: string | null;
+export type Tone = 'neutral' | 'good' | 'warn' | 'bad' | 'info' | 'accent';
+
+export interface Operator {
+  username: string;
+  display_name: string;
+  role: string;
 }
 
-export interface HealthResponse {
-  orchestrator: string;
-  orders_erp: { service?: string; status: string; orders_count?: number };
-  support_desk: { service?: string; status: string; open_tickets?: number };
-  circuits: CircuitBreakerStat[];
+export interface HealthSystem {
+  status: string;
+  detail?: string;
+  base_url?: string;
+  latency_ms?: number;
+  [key: string]: unknown;
 }
 
-export interface WireTraceEvent {
-  id: string;
-  timestamp: string;
-  server: string;
-  method: string;
-  tool: string;
-  arguments: Record<string, unknown>;
-  response: unknown;
-  latency_ms: number;
-  status: 'OK' | 'CONFIRMATION_REQUIRED' | 'ERROR';
-  bytes: number;
+export interface BuildRecord {
+  build_id: string;
+  integration_id: string;
+  cli_version: string;
+  mode: string;
+  provider: string;
+  model: string;
+  server_name: string;
+  status: string;
+  exit_code: number | null;
+  generated_path: string | null;
+  tool_count: number;
+  started_at: string;
+  finished_at: string;
+  stdout?: string;
+  stderr?: string;
+  transport?: string;
+  server_id?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface GeneratedTool {
+  build_id: string;
+  name: string;
+  description: string;
+  input_schema: Record<string, unknown>;
+  server_path: string;
+}
+
+export interface StatusResponse {
+  mode: string;
+  dolibarr: HealthSystem;
+  gitea: HealthSystem;
+  synapse: HealthSystem;
+  llm: HealthSystem & { provider?: string; model?: string };
+  missing_live_requirements: string[];
+  missing_write_requirements: string[];
+  config: Record<string, unknown>;
+  counts: {
+    investigations: number;
+    pending_approvals: number;
+    executions: number;
+    verified_executions: number;
+  };
+  builds: BuildRecord[];
+  integration_health: Record<string, unknown>[];
+  supported_actions: string[];
 }
 
 export interface EvidenceRecord {
   evidence_id: string;
   investigation_id: string;
+  integration_id: string;
   source_system: string;
-  source_endpoint: string;
+  record_type: string;
   source_record_id: string;
+  tool: string;
   retrieved_at: string;
-  freshness: 'CURRENT' | 'STALE' | 'UNAVAILABLE';
+  source_updated_at: string | null;
   content_hash: string;
-  observed: unknown;
+  freshness: string;
+  retrieval_status: string;
+  fact_classification: string;
+  provenance: string;
+  observed: Record<string, unknown>;
 }
 
-export interface FindingRecord {
+export interface Finding {
   finding_id: string;
   finding_type: string;
-  severity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+  fact_category: string;
+  severity: string;
   claim: string;
+  evidence_ids: string[];
   risk_score: number;
-  risk_breakdown: Record<string, number>;
+  risk_breakdown: Record<string, unknown>;
 }
 
-export interface ApprovalRecord {
+export interface Correlation {
+  correlation_id: string;
+  left_system: string;
+  left_record: string;
+  right_system: string;
+  right_record: string;
+  method: string;
+  verified: boolean;
+  confidence: number;
+}
+
+export interface Recommendation {
+  recommendation_id: string;
+  summary: string;
+  rationale: string;
+  risk: string;
+  evidence_ids: string[];
+}
+
+export interface ProposedAction {
+  action_id: string;
+  action_type: string;
+  target_system: string;
+  target_record: string;
+  parameters: Record<string, unknown>;
+  rationale: string;
+  requires_approval: boolean;
+}
+
+export interface InvestigationStep {
+  step: number;
+  capability: string;
+  arguments: Record<string, unknown>;
+  status: string;
+  latency_ms: number;
+  evidence_id?: string;
+  error?: string;
+}
+
+export interface Investigation {
+  investigation_id: string;
+  query: string;
+  actor: string;
+  intent: string;
+  intent_detail?: Record<string, unknown>;
+  status: string;
+  confidence: number;
+  confidence_meaning: string;
+  headline: string;
+  answer: string;
+  narrative_source: string;
+  resolution: Record<string, unknown> | null;
+  clarification: Record<string, unknown> | null;
+  findings: Finding[];
+  correlations: Correlation[];
+  recommendations: Recommendation[];
+  proposed_actions: ProposedAction[];
+  evidence: EvidenceRecord[];
+  steps: InvestigationStep[];
+  limitations: string[];
+  summary_facts: Record<string, unknown>;
+  tool_calls: number;
+  elapsed_ms: number;
+  created_at: string;
+  model: { enabled: boolean; provider: string; model: string };
+}
+
+export interface InvestigationSummary {
+  investigation_id: string;
+  query: string;
+  intent: string;
+  headline: string;
+  status: string;
+  confidence: number;
+  created_at: string;
+  findings: number;
+  evidence: number;
+  proposed_actions: number;
+}
+
+export interface PlannedAction {
+  action_id?: string;
+  action_type: string;
+  target_system: string;
+  target_record: string;
+  parameters: Record<string, unknown>;
+  rationale: string;
+}
+
+export interface Approval {
   approval_id: string;
   execution_id: string;
-  investigation_id?: string;
+  investigation_id: string;
   workflow_name: string;
   requested_by: string;
-  approved_by?: string | null;
-  approver_role?: string | null;
+  approved_by: string | null;
+  approver_role: string | null;
   summary: string;
-  planned_actions: unknown;
+  planned_actions: PlannedAction[];
   action_hash: string;
+  approval_signature: string;
   data_version: string;
   idempotency_key: string;
   status: string;
   expires_at: string;
-  created_at?: string;
+  created_at: string;
+  decided_at: string | null;
+  pre_state: Record<string, unknown>;
+  expected_after: Record<string, unknown>;
+  required_roles: string[];
 }
 
-export interface CopilotResult {
+export interface VerificationCheck {
+  check: string;
+  passed: boolean;
+  expected?: unknown;
+  actual?: unknown;
+}
+
+export interface Execution {
+  execution_id: string;
   investigation_id: string;
-  intent: string;
-  headline: string;
-  answer: string;
-  data: Record<string, any>;
-  findings: FindingRecord[];
-  evidence: EvidenceRecord[];
-  limitations: string[];
-  pending_approval: ApprovalRecord | null;
-  trace: WireTraceEvent[];
-  total_latency_ms: number | string;
+  approval_id: string;
+  action_type: string;
+  status: string;
+  steps: { step: string; status: string; detail?: unknown }[];
+  verification: { verified?: boolean; checks?: VerificationCheck[]; error?: string };
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ActionReceipt {
+  receipt_id?: string;
+  execution_id?: string;
+  action_type?: string;
+  target_system?: string;
+  target_record?: string;
+  [key: string]: unknown;
+}
+
+export interface ApprovalDecision {
+  approval: Approval;
+  execution: Execution | null;
+  duplicate: boolean;
+}
+
+export interface Integration {
+  integration_id: string;
+  display_name: string;
+  adapter_url: string;
+  project_dir: string;
+  read_configured: boolean;
+  write_configured: boolean;
+  health: HealthSystem;
+  latest_build: BuildRecord | null;
+  mcp?: { available: boolean; transport: string | null; server_id: string | null; server: string | null };
+  tools: GeneratedTool[];
+}
+
+export interface IntegrationsResponse {
+  integrations: Integration[];
+  synapse: {
+    available: boolean;
+    executable: string;
+    diagnostics: Record<string, unknown>;
+    mcp?: {
+      transport_mode?: string;
+      hosted_ready?: boolean;
+      servers?: Record<string, { transport: string | null; server_id: string | null; server: string | null }>;
+    } | null;
+    quota?: {
+      mcp_servers_used?: number;
+      mcp_servers_limit?: number;
+      lines_indexed?: string;
+      lines_limit?: string;
+    } | null;
+  };
+  builds: BuildRecord[];
 }
 
 export interface ExceptionItem {
   exception_id: string;
-  type: string;
-  severity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
-  entity: string;
-  summary: string;
-  recommended_query: string;
+  source: string;
+  kind: string;
+  severity: string;
+  record: string;
+  detail: string;
+  updated_at: string | null;
 }
 
-export interface SimulationResult {
-  shipment_id: string;
-  extra_delay_days: number;
-  current_eta_days_late: number;
-  simulated_eta_days_late: number;
-  current_total_exposure: number;
-  simulated_total_exposure: number;
-  exposure_delta: number;
-  orders: Array<{
-    order_id: string;
-    customer_name: string;
-    tier: string;
-    current_risk: number;
-    simulated_risk: number;
-    risk_delta: number;
-    current_exposure: number;
-    simulated_exposure: number;
-    exposure_delta: number;
-    newly_breached_sla: boolean;
-  }>;
-  mutated_database: boolean;
+export interface CustomerSearchResult {
+  customers: Record<string, unknown>[];
+  count: number;
+}
+
+export interface Customer360 {
+  customer: Record<string, unknown>;
+  orders: Record<string, unknown>[];
+  issues: Record<string, unknown>[];
+  resolution: Record<string, unknown>;
+  provenance: Record<string, string>;
+}
+
+export interface Observability {
+  model_invocations: Record<string, unknown>[];
+  failed_steps: Record<string, unknown>[];
+  events: { event_id: string; investigation_id: string; sequence: number; type: string; timestamp: string; payload: Record<string, unknown> }[];
+  audit: Record<string, unknown>[];
 }
 
 export interface BenchmarkResponse {
-  shipment_id: string;
-  sample_size: number;
-  composed_workflow: {
-    tool_calls: number;
-    median_ms: number;
-    p95_ms: number;
-    payload_bytes: number;
-    has_approval_gate: boolean;
-  };
-  granular_tools: {
-    tool_calls: number;
-    median_ms: number;
-    p95_ms: number;
-    payload_bytes: number;
-    has_approval_gate: boolean;
-  };
-  deterministic_baseline: {
-    http_calls: number;
-    median_ms: number;
-    p95_ms: number;
-    payload_bytes: number;
-  };
-  speedup_vs_granular: number;
-  call_reduction_pct: number;
+  capability: string;
+  arguments: Record<string, unknown>;
+  direct_http: Record<string, unknown>;
+  synapse_mcp: Record<string, unknown>;
+}
+
+export interface StreamEvent {
+  type: string;
+  sequence?: number;
+  timestamp?: string;
+  [key: string]: unknown;
+}
+
+// ── Council (opt-in LangGraph pipeline) ─────────────────────────────────────
+export interface CouncilVariant {
+  id: string;
+  name: string;
+  topology: string;
+  summary: string;
+  specialists: string[];
+  debate_rounds: number;
+  critic: boolean;
+  use_memory: boolean;
+  use_rag: boolean;
+  use_tool_forge: boolean;
+  max_tool_calls: number;
+  expected_llm_calls: [number, number];
+  cost: string;
+  best_for: string;
+}
+
+export interface CouncilAgent {
+  name: string;
+  role: string;
+  description: string;
+  skills: string[];
+  protocol: string;
+}
+
+export interface CouncilClaim {
+  key: string;
+  text: string;
+  category: string;
+  evidence_ids: string[];
+  polarity: string;
+}
+
+export interface CouncilOpinion {
+  specialist: string;
+  stance: string;
+  summary: string;
+  claims: CouncilClaim[];
+  missing_evidence: string[];
+  confidence: number;
+}
+
+export interface CouncilConflict {
+  key: string;
+  supporters: string[];
+  refuters: string[];
+  claims: string[];
+}
+
+export interface CouncilConsensus {
+  decision: string;
+  agreement: number;
+  confidence: number;
+  conflicts: CouncilConflict[];
+  dissent: string[];
+  rationale: string;
+  rounds: number;
+  threshold: number;
+}
+
+export interface CouncilMessage {
+  message_id: string;
+  sender: string;
+  recipient: string;
+  performative: string;
+  round: number;
+  content: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface CouncilResult {
+  run_id: string;
+  query: string;
+  actor: string;
+  variant: string;
+  intent: string;
+  status: string;
+  headline: string;
+  answer: string;
+  consensus: CouncilConsensus;
+  opinions: CouncilOpinion[];
+  critiques: { from_specialist: string; target_specialist: string; verdict: string; objections: string[] }[];
+  evidence: Record<string, unknown>[];
+  findings: Record<string, unknown>[];
+  limitations: string[];
+  forged_tools: Record<string, unknown>[];
+  memory_hits: { query?: string; headline?: string; score?: number; method?: string }[];
+  usage: { calls?: number; prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+  tool_calls: number;
+  elapsed_ms: number;
+  narrative_source: string;
+}
+
+export interface CouncilStatus {
+  enabled: boolean;
+  default_variant: string;
+  tool_forge: boolean;
+  variants: CouncilVariant[];
+  agents: CouncilAgent[];
+  forge_catalogue: {
+    capability: string;
+    name: string;
+    system: string;
+    title: string;
+    path: string;
+    params: { name: string; type: string; required: boolean; description: string }[];
+  }[];
+  forged_tools: { tool_id: string; name: string; status: string; validation: Record<string, unknown> }[];
+  recent_runs: { run_id: string; query: string; variant: string; decision: string; status: string; agreement: number; confidence: number; total_tokens: number; elapsed_ms: number; created_at: string }[];
+  model: Record<string, unknown>;
 }

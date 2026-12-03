@@ -1,112 +1,169 @@
 import type {
-  ApprovalRecord,
+  Approval,
+  ApprovalDecision,
   BenchmarkResponse,
-  CircuitBreakerStat,
-  CopilotResult,
+  CouncilMessage,
+  CouncilResult,
+  CouncilStatus,
+  Customer360,
+  CustomerSearchResult,
   ExceptionItem,
-  HealthResponse,
-  SimulationResult,
-  WireTraceEvent,
+  Execution,
+  IntegrationsResponse,
+  Investigation,
+  InvestigationSummary,
+  Observability,
+  Operator,
+  StatusResponse,
+  StreamEvent,
 } from './types';
 
-let authToken: string | null = null;
+const TOKEN_KEY = 'nexus.operator.token';
+let authToken: string | null = sessionStorage.getItem(TOKEN_KEY);
 
 export function setAuthToken(token: string | null) {
   authToken = token;
+  if (token) sessionStorage.setItem(TOKEN_KEY, token);
+  else sessionStorage.removeItem(TOKEN_KEY);
 }
 
-async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+export function getAuthToken(): string | null {
+  return authToken;
+}
+
+function describeError(data: unknown, response: Response): string {
+  if (data && typeof data === 'object') {
+    const record = data as Record<string, unknown>;
+    const detail = record.detail ?? record.error ?? record.message;
+    if (typeof detail === 'string') return detail;
+    if (detail && typeof detail === 'object') {
+      const nested = detail as Record<string, unknown>;
+      const missing = Array.isArray(nested.missing) ? (nested.missing as string[]) : [];
+      if (missing.length) return `${String(nested.message ?? 'Blocked')} — ${missing.join('; ')}`;
+      return JSON.stringify(detail);
+    }
+  }
+  return `${response.status} ${response.statusText}`;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((init?.headers as Record<string, string>) || {}),
   };
-  if (authToken) {
-    headers.Authorization = `Bearer ${authToken}`;
-  }
-  const res = await fetch(url, { ...init, headers });
-  const data = await res.json().catch(() => null);
-  if (!res.ok) {
-    throw new Error(data?.error || data?.detail || `${res.status} ${res.statusText}`);
-  }
+  if (authToken) headers.Authorization = `Bearer ${authToken}`;
+  const response = await fetch(path, { ...init, headers });
+  const text = await response.text();
+  const data = text ? (JSON.parse(text) as unknown) : null;
+  if (!response.ok) throw new Error(describeError(data, response));
   return data as T;
+}
+
+function get<T>(path: string): Promise<T> {
+  return request<T>(path);
+}
+
+function post<T>(path: string, body?: unknown): Promise<T> {
+  return request<T>(path, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) });
 }
 
 export const api = {
   login: (username: string, password: string) =>
-    fetchJson<{ access_token: string; user: { username: string; display_name: string; role: string } }>(
-      '/api/auth/login',
-      { method: 'POST', body: JSON.stringify({ username, password }) }
-    ),
-  getHealth: () => fetchJson<HealthResponse>('/api/health'),
-  getCircuits: () => fetchJson<{ circuits: CircuitBreakerStat[] }>('/api/mcp/circuits'),
-  getExceptions: () => fetchJson<{ exceptions: ExceptionItem[]; count: number }>('/api/exceptions'),
-  getInvestigations: () => fetchJson<{ investigations: any[] }>('/api/investigations'),
-  getApprovals: () => fetchJson<{ approvals: ApprovalRecord[] }>('/api/approvals'),
-  decideApproval: (approval_id: string, approve: boolean) =>
-    fetchJson<Record<string, any>>(`/api/approvals/${approval_id}/decide`, {
-      method: 'POST',
-      body: JSON.stringify({ approve }),
-    }),
-  getExecutions: () => fetchJson<{ executions: any[]; events: any[] }>('/api/executions'),
-  getSnapshot: () => fetchJson<Record<string, any>>('/api/systems/snapshot'),
-  simulateDelay: (shipment_id: string, extra_delay_days: number) =>
-    fetchJson<SimulationResult>('/api/simulations/delay', {
-      method: 'POST',
-      body: JSON.stringify({ shipment_id, extra_delay_days }),
-    }),
-  getIntegrations: () => fetchJson<Record<string, any>>('/api/integrations'),
-  discoverRoutes: () => fetchJson<Record<string, any>>('/api/integrations/discover', { method: 'POST' }),
-  approveRoute: (routeId: string) =>
-    fetchJson<Record<string, any>>(`/api/integrations/routes/${encodeURIComponent(routeId)}/approve`, {
-      method: 'POST',
-    }),
-  runBenchmark: (shipment_id = 'SHP-9042') =>
-    fetchJson<BenchmarkResponse>('/api/benchmark/compare', {
-      method: 'POST',
-      body: JSON.stringify({ shipment_id }),
-    }),
-  getConfigExport: () => fetchJson<Record<string, any>>('/api/config/export'),
-  runMultiAgent: () => fetchJson<Record<string, any>>('/api/multi-agent/coordinate', { method: 'POST' }),
-  getAutomationStatus: () => fetchJson<{ automation: Record<string, any> }>('/api/automation/status'),
-  runAutomationSweep: () => fetchJson<Record<string, any>>('/api/automation/sweep', { method: 'POST' }),
+    post<{ access_token: string; user: Operator }>('/api/auth/login', { username, password }),
 
-  streamCopilotQuery(
+  status: () => get<StatusResponse>('/api/nexus/status'),
+  capabilities: () => get<{ status: string; missing: string[]; capabilities: Record<string, unknown>[] }>('/api/nexus/capabilities'),
+  exceptions: () => get<{ exceptions: ExceptionItem[]; count: number; notes: string[] }>('/api/nexus/exceptions'),
+
+  listInvestigations: () => get<{ investigations: InvestigationSummary[] }>('/api/nexus/investigations'),
+  getInvestigation: (id: string) =>
+    get<{ investigation: Investigation; events: StreamEvent[]; steps: unknown[]; evidence: unknown[] }>(
+      `/api/nexus/investigations/${encodeURIComponent(id)}`
+    ),
+
+  listApprovals: () => get<{ approvals: Approval[] }>('/api/nexus/approvals'),
+  proposeApproval: (investigationId: string, actionId: string) =>
+    post<Approval>('/api/nexus/approvals', { investigation_id: investigationId, action_id: actionId }),
+  decideApproval: (approvalId: string, approve: boolean) =>
+    post<ApprovalDecision>(`/api/nexus/approvals/${encodeURIComponent(approvalId)}/decide`, { approve }),
+
+  listExecutions: () => get<{ executions: Execution[]; receipts: Record<string, unknown>[] }>('/api/nexus/executions'),
+
+  integrations: () => get<IntegrationsResponse>('/api/nexus/integrations'),
+  testIntegration: (id: string) => post<Record<string, unknown>>(`/api/nexus/integrations/${id}/test`),
+  refreshMcp: (id: string) =>
+    post<{ integration_id: string; server_path: string; tools: Record<string, unknown>[]; count: number }>(
+      `/api/nexus/integrations/${id}/mcp/refresh`
+    ),
+  callMcpTool: (id: string, tool: string, args: Record<string, unknown>) =>
+    post<{ tool: string; result: { isError: boolean; content: unknown[] }; latency_ms: number }>(
+      `/api/nexus/integrations/${id}/mcp/call`,
+      { tool, arguments: args }
+    ),
+  discover: (id: string, body: Record<string, unknown>) =>
+    post<Record<string, unknown>>(`/api/nexus/integrations/${id}/discover`, body),
+
+  searchCustomers: (q: string) =>
+    get<CustomerSearchResult>(`/api/nexus/customers/search?q=${encodeURIComponent(q)}&limit=10`),
+  customer360: (id: string) => get<Customer360>(`/api/nexus/customers/${encodeURIComponent(id)}/360`),
+
+  observability: () => get<Observability>('/api/nexus/observability'),
+  benchmark: (capability: string, args: Record<string, unknown>) =>
+    post<BenchmarkResponse>('/api/nexus/benchmark', { capability, arguments: args }),
+
+  councilStatus: () => get<CouncilStatus>('/api/council/status'),
+  councilRun: (query: string, variant?: string) =>
+    post<CouncilResult>('/api/council/runs', { query, variant }),
+  councilRunDetail: (runId: string) => get<CouncilResult>(`/api/council/runs/${encodeURIComponent(runId)}`),
+  councilMessages: (runId: string) =>
+    get<{ run_id: string; messages: CouncilMessage[] }>(
+      `/api/council/runs/${encodeURIComponent(runId)}/messages`
+    ),
+  councilForge: (capability: string, sample_arguments: Record<string, unknown>) =>
+    post<{ spec: Record<string, unknown>; status: string; validation: Record<string, unknown>; path: string | null }>(
+      '/api/council/forge',
+      { capability, sample_arguments }
+    ),
+  councilApproveForge: (name: string) =>
+    post<{ name: string; status: string; approved_by: string }>(
+      `/api/council/forge/${encodeURIComponent(name)}/approve`
+    ),
+
+  streamInvestigation(
     query: string,
-    callbacks: {
-      onStatus: (msg: string) => void;
-      onTrace: (ev: WireTraceEvent) => void;
-      onResult: (res: CopilotResult) => void;
-      onError: (err: string) => void;
+    handlers: {
+      onEvent: (event: StreamEvent) => void;
+      onResult: (result: Investigation) => void;
+      onError: (message: string) => void;
     }
   ): () => void {
-    const url = authToken
-      ? `/api/agent/stream?query=${encodeURIComponent(query)}&token=${encodeURIComponent(authToken)}`
-      : `/api/agent/stream?query=${encodeURIComponent(query)}`;
-    const es = new EventSource(url);
-    es.onmessage = (msg) => {
+    const token = authToken ? `&token=${encodeURIComponent(authToken)}` : '';
+    const source = new EventSource(
+      `/api/nexus/investigations/stream?query=${encodeURIComponent(query)}${token}`
+    );
+    source.onmessage = (message) => {
       try {
-        const parsed = JSON.parse(msg.data);
-        if (parsed.type === 'intent.classified') callbacks.onStatus(`Intent: ${parsed.intent}`);
-        else if (parsed.type === 'tool.started') callbacks.onStatus(`Calling ${parsed.server}:${parsed.tool}...`);
-        else if (parsed.type === 'tool.completed' && parsed.event) callbacks.onTrace(parsed.event);
-        else if (parsed.type === 'evidence.recorded') callbacks.onStatus(`Recorded ${parsed.count} evidence items`);
-        else if (parsed.type === 'finding.computed') callbacks.onStatus(`Computed ${parsed.findings_count} findings`);
-        else if (parsed.type === 'result') {
-          callbacks.onResult(parsed.payload);
-          es.close();
-        } else if (parsed.type === 'error') {
-          callbacks.onError(parsed.error);
-          es.close();
+        const parsed = JSON.parse(message.data) as StreamEvent;
+        if (parsed.type === 'result') {
+          handlers.onResult((parsed as unknown as { payload: Investigation }).payload);
+          source.close();
+          return;
         }
-      } catch (e) {
-        callbacks.onError(String(e));
-        es.close();
+        if (parsed.type === 'error') {
+          handlers.onError(String((parsed as unknown as { error: string }).error));
+          source.close();
+          return;
+        }
+        handlers.onEvent(parsed);
+      } catch (error) {
+        handlers.onError(String(error));
+        source.close();
       }
     };
-    es.onerror = () => {
-      callbacks.onError('SSE stream interrupted');
-      es.close();
+    source.onerror = () => {
+      handlers.onError('Event stream closed before the investigation finished.');
+      source.close();
     };
-    return () => es.close();
+    return () => source.close();
   },
 };

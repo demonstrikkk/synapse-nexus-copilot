@@ -10,7 +10,7 @@ import httpx
 
 from .control_db import get_conn, get_automation_state, record_audit, set_automation_state, utc_now
 from .copilot import run_copilot_query
-from .intelligence import compute_exception_queue
+from .legacy_intelligence import compute_exception_queue
 
 
 def _get_state() -> Dict[str, Any]:

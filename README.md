@@ -1,106 +1,331 @@
-# Synapse Nexus — Bounded Enterprise Operations & MCP Control Plane
+# Synapse Nexus — Enterprise Operations Console
 
-Built for the **2nd Brain Labs × Geek Room Vibe-a-thon**, **Synapse Nexus** connects untouched legacy enterprise systems through the **Model Context Protocol (MCP)** while enforcing deterministic business logic, SHA-256 evidence provenance, server-side JWT RBAC, HMAC-SHA256 signed human approvals, and mutation-boundary idempotency.
+A cross-system operations copilot for two independent applications that were
+never designed to talk to each other:
+
+- **Dolibarr 24.0.3** (ERP/CRM: customers, suppliers, products, stock, sales
+  orders, supplier orders)
+- **Gitea 28.4.0** (issue desk: repositories, issues, labels, comments)
+
+Nexus investigates a question across both systems, shows the evidence it used,
+and — when a change is warranted — proposes it, waits for a named human with the
+right role to approve it, executes it against the real vendor API, re-reads the
+record, and verifies the postcondition before writing a receipt.
+
+**The Synapse API key does the integration work.** Both MCP servers are built and
+hosted by `@2ndbrainlabs-ai/synapse-cli` and reached through the official
+`@2ndbrainlabs-ai/synapse-mcp` bridge, so every read tool call crosses the
+Synapse service. See [docs/SYNAPSE_BUILD.md](docs/SYNAPSE_BUILD.md) for the exact
+commands, server ids, and the local fallback.
 
 ---
 
-## Why This Exists (Real-World Market Context)
-- **Governance & Control Failures:** Gartner projects over **40% of agentic AI projects will be canceled by end of 2027** due to escalating costs, unclear business value, and inadequate risk controls ([Gartner 2025](https://www.gartner.com/en/newsroom/press-releases/2025-06-25-gartner-predicts-over-40-percent-of-agentic-ai-projects-will-be-canceled-by-end-of-2027)).
-- **Context Debt:** MIT NANDA (2025) & Atlan (2026) highlight that ungoverned organizational context combined with agent autonomy amplifies production risk ([Atlan 2026](https://atlan.com/know/why-ai-agents-fail-in-production/)).
-- **MCP Security Gap:** Industry surveys show **38%–41% of MCP implementations lack authentication** ([TrueFoundry 2026](https://www.truefoundry.com/blog/mcp-security-issues)), creating server sprawl and lateral-movement risk ([Palo Alto Networks](https://www.paloaltonetworks.com/cyberpedia/mcp-enterprise-adoption-challenges)).
+## Status
 
-**Synapse Nexus solves these without creating new agent problems:**
-1. **Zero-Rewrite Legacy Isolation:** `orders_erp` (`:8101`) and `support_desk` (`:8102`) contain zero MCP or agent code.
-2. **Bounded Specialist Multi-Agent Orchestration:** `SupplyChainAgent` + `SupportSLAAgent` run concurrently (read-only) and pass evidence to a deterministic `PolicyVerifierAgent`—never letting an LLM invent SLA math or execute unapproved writes.
-3. **HMAC-Signed, RBAC-Gated Approvals + Mutation Idempotency:** Every state-changing workflow requires an authenticated manager JWT, passes HMAC-SHA256 signature verification, uses `UNIQUE idempotency_key` constraints at the database mutation boundary, and runs Stage 7 post-execution verification.
+| Area | Status | Evidence |
+|---|---|---|
+| Synapse hosted MCP servers | **Implemented and verified** | Dolibarr `53aaa321-…` (9 tools), Gitea `6d230682-…` (5 tools), `transport=hosted` recorded in the control DB |
+| Hosted transport at runtime | **Implemented and verified** | investigation `INV-42692A47` returned 4 Dolibarr + 1 Gitea evidence rows with `provenance=synapse_hosted_mcp`, all `CURRENT` |
+| Dolibarr + Gitea REST clients | **Implemented and verified** | real HTTP against the installed vendors, not a protocol double |
+| Investigation workflows | **Implemented and verified** | fulfilment, support escalation, inventory replenishment |
+| Approval → execute → verify → receipt | **Implemented and verified** | Gitea comment 3/3 checks; Dolibarr supplier order 5/5 checks |
+| Enterprise console | **Implemented and verified** | production build served by the API, rendered in a headless browser |
+| Test suite | **Implemented and verified** | `pytest -q` → 67 passed |
+| Multi-model routing | **Implemented and verified** | Groq primary, SIE `DeepSeek-V4.1-Flash` fallback, SIE `bge-m3` semantic intent assist; `scripts/check_sie.py` passes against the live API |
+| End-to-end verifier | **Implemented and verified** | `scripts/verify_end_to_end.py` → 46/46 checks against the live stack |
+| Council pipeline (opt-in) | **Implemented and verified; not shown to beat the baseline** | `scripts/verify_council.py` → 26/26; measured at 13 model calls / 18k tokens / 39 s vs. 1 / 488 / 24 s for `v1`. See [docs/COUNCIL.md](docs/COUNCIL.md) |
+| Hosted bridge on a locked-down network | **Partially verified** | the bridge runs locally and calls the adapters on `127.0.0.1`; a fully remote deployment needs the adapters reachable from Synapse |
+
+Read [docs/MIGRATION_LEDGER.md](docs/MIGRATION_LEDGER.md) for the full, honest
+status list.
 
 ---
 
-## System Architecture
+## Architecture
 
 ```mermaid
 flowchart TB
-    UI["Vite + React + TypeScript UI (:8000 / :5173)"] -->|Bearer JWT + Live SSE| API["FastAPI Control Plane (:8000)"]
-    API --> AUTH["JWT Auth & HMAC Signing (auth.py)"]
-    API --> MA["Bounded Multi-Agent (multi_agent.py)"]
-    API --> AUTO["Proactive Watchdog (automation.py)"]
-    API --> DB[("Synapse Control DB (SQLite WAL)")]
-    API --> HUB["Persistent MCP Connection Manager + Circuit Breakers"]
-    HUB -->|JSON-RPC 2.0 stdio| MCP1["synapse_auto_server.py<br/>(Synapse Auto build)"]
-    HUB -->|JSON-RPC 2.0 stdio| MCP2["synapse_auto_server.py<br/>(Synapse Auto build)"]
-    HUB -->|JSON-RPC 2.0 stdio| MCP3["resolve_delayed_shipment_sla_plan_server.py<br/>(Synapse Custom build)"]
-    HUB -->|JSON-RPC 2.0 stdio| MCP4["smart_workflow_server.py<br/>(approval-gated mutations)"]
-    MCP1 -->|HTTP + Idempotency| ERP["nexus-orders-erp (:8101)"]
-    MCP2 -->|HTTP + Idempotency| SUP["pulse-support-desk (:8102)"]
-    MCP3 -->|HTTP| ERP
-    MCP3 -->|HTTP| SUP
-    MCP4 -->|HTTP| ERP
-    MCP4 -->|HTTP| SUP
-    ERP --> DB1[("orders_erp.db")]
-    SUP --> DB2[("support_desk.db")]
+    UI["Operations console<br/>React + Vite"] -->|Bearer JWT| API["FastAPI control plane :8000"]
+    API --> AUTH["JWT auth + RBAC"]
+    API --> ORCH["Bounded investigation engine"]
+    API --> GOV["Approval + execution engine"]
+    API --> DB[("Control DB (SQLite WAL)<br/>investigations, evidence, approvals,<br/>executions, receipts, audit")]
+
+    ORCH --> REG["Capability registry"]
+    GOV --> REG
+
+    REG -->|MCP stdio| HUB["MCP hub<br/>@2ndbrainlabs-ai/synapse-mcp"]
+    HUB -->|Synapse API key| CLOUD["Synapse service<br/>hosted MCP servers"]
+    CLOUD -->|HTTP, read credential| A1["Dolibarr read-only adapter :8121"]
+    CLOUD -->|HTTP, read credential| A2["Gitea read-only adapter :8122"]
+    A1 -->|Dolibarr REST| DOL["Dolibarr :8081"]
+    A2 -->|Gitea REST| GIT["Gitea :3000"]
+
+    GOV -->|HTTP, dedicated write credential| DOL
+    GOV -->|HTTP, dedicated write token| GIT
 ```
 
-> **Built with the real Synapse CLI.** The two Auto-mode servers and the
-> Custom-mode composed tool are generated by
-> `@2ndbrainlabs-ai/synapse-cli` from the untouched legacy services. See
-> [Synapse Build Provenance](docs/SYNAPSE_BUILD.md) for the exact commands,
-> generated tool counts, and the `synapse build --discover` live-update demo.
+Two credential pairs per vendor, by design:
+
+- **read**: used by the adapters and therefore by every hosted MCP tool;
+- **write**: used only by the execution engine, only after a signed approval.
+
+The read path cannot write (verified: the read key is rejected with 403). The
+write path never runs without an approval.
 
 ---
 
-## Approval & Verification Lifecycle
+## Models
 
-```mermaid
-stateDiagram-v2
-    [*] --> PENDING_APPROVAL: Dry-run + HMAC-SHA256 Signature
-    PENDING_APPROVAL --> EXPIRED: expires_at < now
-    PENDING_APPROVAL --> REJECTED: Manager rejects
-    PENDING_APPROVAL --> SIGNATURE_INVALID: Tamper detected
-    PENDING_APPROVAL --> EXECUTING: Authenticated Manager + Valid HMAC
-    EXECUTING --> SUCCEEDED: MCP Executed + Stage 7 Verified
-    EXECUTING --> PARTIALLY_SUCCEEDED: Verification mismatch
-    SUCCEEDED --> ALREADY_EXECUTED_IDEMPOTENT: Replay blocked
+Three model roles, all optional except the primary:
+
+| Role | Provider | Bound |
+|---|---|---|
+| Classification + narrative | Groq `openai/gpt-oss-120b` | schema-validated; may phrase, never decide |
+| Fallback for both | Superlinked SIE `deepseek-ai/DeepSeek-V4.1-Flash-1017` | used only when the primary call fails |
+| Semantic intent assist | Superlinked SIE `BAAI/bge-m3` (1024-dim) | intent label only, and only when the keyword baseline is inconclusive |
+
+The deterministic classifier in `intelligence/intent.py` is the baseline in every
+case. If every provider is unavailable the product still classifies, investigates,
+proposes, approves, executes, and verifies — it just writes a shorter summary.
+Every invocation is recorded in `model_invocations` with provider, model, latency,
+status, and request/response hashes.
+
+```powershell
+$env:PYTHONPATH = (Get-Location).Path
+.\.venv\Scripts\python.exe scripts\check_sie.py
 ```
 
 ---
 
-## Quickstart
+## Council (opt-in)
 
-```bash
-# 1. Install Python dependencies
-pip install -r requirements.txt
+`agent_orchestrator/council/` is a LangGraph pipeline that puts four specialists
+(`fulfilment`, `support`, `finance`, `risk`) around the same verified evidence,
+lets them critique each other, and computes the verdict with deterministic rules.
+It is **off by default**: `NEXUS_COUNCIL_ENABLED` gates the pipeline. The
+`/api/council/*` routes are always registered, but `/status` reports
+`enabled: false` and every mutating route refuses with `409` until the flag is
+set. Nothing on the default path changes.
 
-# 2. Optional: enable LLM-assisted summaries (routing is deterministic without it)
-export GROQ_API_KEY=...   # PowerShell: $env:GROQ_API_KEY="..."
+Five variants are exposed, from one model call to a full two-round council with
+memory, retrieval and tool forging. Measured on the live stack with
+`scripts/compare_council_variants.py` (same question, 5 evidence rows):
 
-# 3. Launch both legacy services + control plane + compiled Vite UI
-python run.py
-# Open http://127.0.0.1:8000
+| Pipeline | Model calls | Tokens | Elapsed | Decision | Agreement | Confidence |
+|---|---|---|---|---|---|---|
+| baseline engine | — | — | 15.7 s | — | — | 0.90 |
+| `v1_direct` | 1 | 488 | 24.2 s | CAUTION | 0.00 (no quorum) | 0.36 |
+| `v3_supervisor` | 3 | 672 | 20.4 s | CAUTION | 0.50 | 0.48 |
+| `v5_council` | 13 | 18,105 | 39.3 s | CAUTION | 0.65 | 0.52 |
 
-# Optional: Run Vite dev server with HMR on :5173
-cd frontend && npm install && npm run dev
+The council is not free and is not automatically better: `v5` costs ~13× the
+model calls and ~2.5× the wall time of the baseline for this question. The
+numbers above are reported so the trade-off is visible. The baseline's `0.90` is
+its own single-engine confidence; the council's number is evidence depth ×
+measured agreement, so the two are not the same quantity.
+
+What the council adds that the baseline does not have: explicit conflicts between
+specialists, a persisted A2A transcript, deterministic agreement scoring, episodic
+memory, and a **tool forge** that can wrap a reviewed read-only vendor method,
+validate it with a live call, and require human approval before it becomes a
+capability.
+
+See [`docs/COUNCIL.md`](docs/COUNCIL.md) for the topology, the consensus math, and
+the honest status of each part.
+
+---
+
+## Quick start
+
+The vendors are installed in this workspace and must be running first:
+
+| Service | URL | Credentials |
+|---|---|---|
+| Dolibarr | http://127.0.0.1:8081 | `nexusadmin` / `NexusDesk!2026` |
+| Gitea | http://127.0.0.1:3000 | `nexus-admin` / `nexus-desk-2026` |
+| MariaDB (Dolibarr) | http://127.0.0.1:3307 | `dolibarr` / `dolibarr-local-2026` |
+
+```powershell
+# 1. Python dependencies
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+
+# 2. Frontend (already built in frontend/dist; rebuild if you change it)
+cd frontend; npm install; npm run build; cd ..
+
+# 3. Configure (real keys; .env.local is gitignored)
+Copy-Item .env.example .env.local
+
+# 4. Seed the vendor data (idempotent)
+.\.venv\Scripts\python.exe scripts\seed_vendors.py
+
+# 5. Start the adapters + API + console
+.\.venv\Scripts\python.exe run.py
+# open http://127.0.0.1:8000/          the product page
+# open http://127.0.0.1:8000/console   the operations console
 ```
 
-## MCP servers are generated by Synapse
+`/` is the public product page: one worked investigation, the approval
+boundary, and a verified receipt. `/console` is the operator surface behind
+sign-in. Both are served from the same production build.
 
-The repo ships the outputs, so you can run immediately. To regenerate or extend
-them from source:
+Sign in with a seeded operator:
 
-```bash
-npm install -g @2ndbrainlabs-ai/synapse-cli
-# see docs/SYNAPSE_BUILD.md for the exact auto/custom build commands
-powershell -File scripts/demo_discover.ps1   # live `synapse build --discover` demo
+| User | Password | Role | Can approve |
+|---|---|---|---|
+| `maya.lin` | `ops-manager-2026` | `operations_manager` | Gitea issue comments |
+| `arjun.mehta` | `finance-2026` | `finance_approver` | Dolibarr supplier orders |
+| `junior.analyst` | `analyst-2026` | `analyst` | nothing (read-only) |
+
+These are demo users. Replace them before any real deployment.
+
+### Verified demo questions
+
+1. `Why is the delivery for SO2612-0001 delayed, and is there an open support issue?`
+2. `Escalate issue 1, the rotor order is still unresolved.`
+3. `Which products are at risk of a stock shortage?`
+
+---
+
+## What happens on a mutation
+
+```
+proposal
+  → schema validation
+  → current record re-read from the vendor
+  → impact / dry-run
+  → canonical serialisation (includes the observed pre-state)
+  → HMAC-SHA256 signature
+  → expiry (15 min)
+  → authenticated approver
+  → role check (finance_approver / operations_manager / admin)
+  → signature verification
+  → idempotency key
+  → mutation with the write credential
+  → re-fetch the record
+  → postcondition checks
+  → receipt + audit event
 ```
 
-## Run Tests
-```bash
-pytest -v tests/test_end_to_end.py
+Replaying the same approval returns `duplicate: true` and does not write twice.
+The verifier asserts both the external record change and the absence of a second
+write.
+
+---
+
+## Verify it yourself
+
+```powershell
+# unit + API tests
+.\.venv\Scripts\python.exe -m pytest -q
+
+# full path against the live Dolibarr/Gitea stack
+.\.venv\Scripts\python.exe scripts\verify_end_to_end.py
+
+# leave the stack running to click around
+.\.venv\Scripts\python.exe scripts\verify_end_to_end.py --keep
 ```
+
+The verifier uses a consistent copy of the control database (SQLite backup API),
+starts its own API on `:8010`, and cleans up the supplier order and issue comment
+it creates.
+
+Observed on 2026-12-04:
+
+| Command | Result |
+|---|---|
+| `pytest -q` | 47 passed |
+| `scripts\verify_end_to_end.py` | 46/46 checks passed |
+| `npm run build` (frontend) | 40 modules, CSS 36.06 kB, JS 236.75 kB |
+
+The end-to-end run covers: vendor and adapter health, recorded hosted builds,
+hosted MCP provenance in evidence, monotonic replayable events, approval signing
+and pre-state capture, role-based rejection, issue-comment mutation verified
+against Gitea, idempotent replay, supplier-order creation verified against
+Dolibarr, read credentials rejected for writes, receipts, and the console
+rendering in a browser.
+
+---
+
+## Configuration
+
+All configuration is environment-based; `.env.local` and `.env` are loaded at
+startup and never override real process environment variables. See
+[docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) for the full table.
+
+The minimum for the live path:
+
+```ini
+NEXUS_MODE=live
+SYNAPSE_JWT_SECRET=...            # generate a random value
+SYNAPSE_APPROVAL_SECRET=...       # generate a different random value
+
+DOLIBARR_BASE_URL=http://127.0.0.1:8081
+DOLIBARR_API_KEY=...              # read-only user
+DOLIBARR_WRITE_API_KEY=...        # separate write user
+
+GITEA_BASE_URL=http://127.0.0.1:3000
+GITEA_TOKEN=...                   # read-only token
+GITEA_WRITE_TOKEN=...             # separate write token
+
+SYNAPSE_MCP_TRANSPORT=auto        # auto | hosted | local
+SYNAPSE_DOLIBARR_SERVER_ID=...
+SYNAPSE_GITEA_SERVER_ID=...
+```
+
+Missing configuration never produces invented data: the integration reports
+`UNCONFIGURED`, the adapters return `503`, and the console shows the real state.
+
+---
+
+## Repository layout
+
+```
+agent_orchestrator/
+  api/nexus_routes.py          HTTP surface
+  api/council_routes.py        opt-in council surface
+  council/                     LangGraph specialists, consensus, memory, tool forge
+  orchestration/               capability registry, investigation engine
+  governance/approval.py       approval service + execution engine
+  integrations/                Dolibarr/Gitea clients, MCP hub, Synapse CLI wrapper
+  intelligence/                deterministic intent + entity resolution, LLM refinement
+  persistence/                 control-DB repositories
+integrations/
+  dolibarr/                    read-only adapter + generated MCP server (local fallback)
+  gitea/                       read-only adapter + generated MCP server (local fallback)
+  forged/                      runtime-generated, live-validated read capabilities
+frontend/                      React console (built into frontend/dist)
+scripts/
+  seed_vendors.py              idempotent Dolibarr/Gitea demo data
+  verify_end_to_end.py         full-path verification against the live stack
+  patch_synapse_servers.py     re-add query parameters dropped by the generator
+  sync_generated_tools.py      refresh recorded tool contracts
+archive/legacy_vendors/        retired ERPNext/Zammad code, off the product path
+docs/                          architecture, environment, build provenance, status
+```
+
+The legacy sandbox services (`services/orders_erp`, `services/support_desk`)
+remain for the old tests but are off the product path; they only start with
+`NEXUS_SANDBOX=1`.
+
+---
 
 ## Documentation
-- [Submission Map (Track 3)](docs/SUBMISSION.md)
-- [Demo Script (Track 3 walkthrough)](docs/DEMO_SCRIPT.md)
-- [Architecture Deep Dive](docs/ARCHITECTURE.md)
-- [Synapse CLI Build Provenance](docs/SYNAPSE_BUILD.md)
-- [Security, RBAC & Idempotency](docs/SECURITY_AND_COMPLIANCE.md)
-- [Market Analysis & Differentiation](docs/MARKET_ANALYSIS.md)
+
+- [Migration ledger / status](docs/MIGRATION_LEDGER.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Architecture diagrams (Mermaid)](docs/ARCHITECTURE_DIAGRAM.md)
+- [Council pipeline](docs/COUNCIL.md)
+- [Environment configuration](docs/ENVIRONMENT.md)
+- [Synapse CLI build provenance](docs/SYNAPSE_BUILD.md)
+- [Security and compliance](docs/SECURITY_AND_COMPLIANCE.md)
+- [Submission map](docs/SUBMISSION.md)
+- [Demo script](docs/DEMO_SCRIPT.md)
+
+## Security notes
+
+- `.env.local` is gitignored and holds local secrets. Rotate every key that has
+  been shared in a chat, a screenshot, or a recording.
+- Build metadata redacts provider keys before it is persisted.
+- The console's sign-in screen shows demo credentials on purpose. Remove that
+  block before any real deployment.

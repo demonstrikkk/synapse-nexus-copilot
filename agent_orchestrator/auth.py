@@ -8,13 +8,24 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import time
+import warnings
 from typing import Any, Dict, Optional
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-SIGNING_SECRET = os.environ.get("SYNAPSE_SIGNING_SECRET", "synapse-dev-hmac-secret-change-in-prod-2026").encode("utf-8")
+_configured_secret = os.environ.get("SYNAPSE_JWT_SECRET") or os.environ.get("SYNAPSE_SIGNING_SECRET")
+if _configured_secret:
+    SIGNING_SECRET = _configured_secret.encode("utf-8")
+else:
+    SIGNING_SECRET = secrets.token_urlsafe(48).encode("utf-8")
+    warnings.warn(
+        "SYNAPSE_JWT_SECRET is not set; using an ephemeral process secret. "
+        "Issued tokens will not survive a restart. Set the variable for any real deployment.",
+        RuntimeWarning,
+    )
 TOKEN_TTL_SECONDS = 3600 * 8
 
 security_scheme = HTTPBearer(auto_error=False)

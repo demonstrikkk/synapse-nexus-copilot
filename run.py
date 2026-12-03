@@ -1,9 +1,13 @@
-"""
-Unified Launcher for Synapse Nexus Copilot.
+"""Unified launcher for Synapse Nexus.
+
 Starts:
-  1. nexus-orders-erp (FastAPI + SQLite on :8101)
-  2. pulse-support-desk (FastAPI + SQLite on :8102)
-  3. agent_orchestrator + Mission Control UI (FastAPI + MCP stdio on :8000)
+  1. Dolibarr read-only adapter          :8121  (Synapse scans this surface)
+  2. Gitea read-only adapter             :8122  (Synapse scans this surface)
+  3. API + Investigation Workbench UI    :8000
+
+Dolibarr and Gitea themselves run as separate applications (see
+``docs/VENDOR_STACK.md``). The legacy self-authored sandbox services are only
+started when ``NEXUS_SANDBOX=1``; they are not part of the product path.
 """
 import os
 import signal
@@ -15,27 +19,38 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 
 
-def main():
+def main() -> None:
     env = os.environ.copy()
     parts = [str(ROOT)]
     if env.get("PYTHONPATH"):
         parts.append(env["PYTHONPATH"])
     env["PYTHONPATH"] = os.pathsep.join(parts)
 
-    procs = [
-        subprocess.Popen([sys.executable, "-m", "uvicorn", "services.orders_erp.main:app", "--host", "127.0.0.1", "--port", "8101"], cwd=str(ROOT), env=env),
-        subprocess.Popen([sys.executable, "-m", "uvicorn", "services.support_desk.main:app", "--host", "127.0.0.1", "--port", "8102"], cwd=str(ROOT), env=env),
-        subprocess.Popen([sys.executable, "-m", "uvicorn", "agent_orchestrator.main:app", "--host", "127.0.0.1", "--port", "8000"], cwd=str(ROOT), env=env),
-    ]
+    procs = []
 
-    print("Synapse Nexus Copilot running:")
-    print("  - Mission Control UI & Orchestrator : http://127.0.0.1:8000")
-    print("  - Nexus Orders ERP (Legacy API)     : http://127.0.0.1:8101/docs")
-    print("  - Pulse Support Desk (Legacy API)   : http://127.0.0.1:8102/docs")
+    def start(module: str, port: int, label: str) -> None:
+        procs.append(
+            subprocess.Popen(
+                [sys.executable, "-m", "uvicorn", module, "--host", "127.0.0.1", "--port", str(port)],
+                cwd=str(ROOT),
+                env=env,
+            )
+        )
+        print(f"  - {label:<38} http://127.0.0.1:{port}")
+
+    print("Synapse Nexus starting:")
+    start("integrations.dolibarr.main:app", 8121, "Dolibarr read-only adapter")
+    start("integrations.gitea.main:app", 8122, "Gitea read-only adapter")
+    if env.get("NEXUS_SANDBOX") == "1":
+        start("services.orders_erp.main:app", 8101, "Legacy sandbox orders (NEXUS_SANDBOX=1)")
+        start("services.support_desk.main:app", 8102, "Legacy sandbox support (NEXUS_SANDBOX=1)")
+    start("agent_orchestrator.main:app", 8000, "API + Investigation Workbench")
+
+    print("\nOpen http://127.0.0.1:8000 and sign in as maya.lin / ops-manager-2026")
 
     def shutdown(sig, frame):
-        for p in procs:
-            p.terminate()
+        for proc in procs:
+            proc.terminate()
         sys.exit(0)
 
     signal.signal(signal.SIGINT, shutdown)

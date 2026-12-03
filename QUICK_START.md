@@ -1,114 +1,180 @@
 # Synapse Nexus — Quick Start
 
-**Status:** working, tested end to end (`pytest tests/test_end_to_end.py` → 8 passed).
+Two paths. Pick one.
 
-This is the short path. For the narrative demo, see
-[docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md); for how the MCP servers were generated,
-see [docs/SYNAPSE_BUILD.md](docs/SYNAPSE_BUILD.md).
+- **A. See it working now** — the Dolibarr/Gitea stack is already installed in
+  this workspace. Start it, seed it, run the console.
+- **B. Point it at your own Dolibarr and Gitea** — set environment variables and
+  restart. No code change.
 
 ---
 
-## 1. Prerequisites
+## A. See it working now
 
-- Python 3.11+
-- Node.js 20+ (only if you want to rebuild the UI or re-run the Synapse CLI)
-- Optional: `GROQ_API_KEY` for LLM-assisted summaries. Everything that matters
-  (routing, risk math, evidence, approvals) is deterministic and runs without it.
+The vendors are installed locally:
 
-```bash
-pip install -r requirements.txt
+| Service | URL | Admin |
+|---|---|---|
+| Dolibarr 24.0.3 | http://127.0.0.1:8081 | `nexusadmin` / `NexusDesk!2026` |
+| Gitea 28.4.0 | http://127.0.0.1:3000 | `nexus-admin` / `nexus-desk-2026` |
+| MariaDB 11.4 | `127.0.0.1:3307` | `dolibarr` / `dolibarr-local-2026` |
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+cd frontend; npm install; npm run build; cd ..
+.\.venv\Scripts\python.exe scripts\seed_vendors.py
+.\.venv\Scripts\python.exe run.py
 ```
 
-## 2. Start everything
+Open http://127.0.0.1:8000/ for the product page and
+http://127.0.0.1:8000/console for the console.
 
-```bash
-python run.py
-```
-
-| Service | URL |
-|---|---|
-| Mission Control UI + orchestrator | http://127.0.0.1:8000 |
-| Nexus Orders ERP (legacy, no MCP code) | http://127.0.0.1:8101/docs |
-| Pulse Support Desk (legacy, no MCP code) | http://127.0.0.1:8102/docs |
-
-The SQLite databases are created and seeded automatically on first start.
-
-## 3. Sign in
+Sign in:
 
 | User | Password | Role |
 |---|---|---|
-| `maya.lin` | `ops-manager-2026` | operations_manager (can approve) |
-| `junior.analyst` | `analyst-2026` | analyst (read-only) |
+| `maya.lin` | `ops-manager-2026` | `operations_manager` |
+| `arjun.mehta` | `finance-2026` | `finance_approver` |
+| `junior.analyst` | `analyst-2026` | `analyst` (cannot approve) |
 
-## 4. Try these queries
+### Questions that were verified end to end
 
-Cross-system (uses both services):
+1. `Why is the delivery for SO2612-0001 delayed, and is there an open support issue?`
+2. `Escalate issue 1, the rotor order is still unresolved.`
+3. `Which products are at risk of a stock shortage?`
 
-- "Which customers are affected by delayed shipments, and have they raised a support ticket?"
-- "What SLA credit exposure do we have for Strategic customers on delayed shipments?"
+### What to look at
 
-Single-system tasks:
+- **Investigate** — ask one of the questions. The result shows evidence with
+  freshness and provenance (`synapse_hosted_mcp`), findings classified by type,
+  and proposed actions.
+- **Approvals** — open a pending proposal. It shows the signed canonical payload,
+  the pre-state read from the vendor, the expiry, and the required role.
+- **Executions** — after approval, the postcondition checks and the receipt.
+- **Integrations** — the recorded hosted builds, the Synapse server ids, the
+  account quota, and the exact tools each server exposes.
+- **Observability** — investigation, tool-call, and execution counters, plus the
+  model invocations that actually ran.
 
-- "Find items running low on stock and draft a supplier reorder plan"
-- "Resolve delayed shipment SHP-9042: escalate open tickets and issue SLA credits"
-- "Check Customer 360 for CUST-101"
+---
 
-Expected seeded numbers for the first query: 3 delayed shipments, 5 impacted
-orders, 4 of 5 with linked tickets, 3 evidence records.
+## B. Point it at your own Dolibarr and Gitea
 
-## 5. What happens on a mutating request
+You need:
 
-1. The composed read-only Synapse Custom tool produces a dry-run plan.
-2. The control plane creates a `PENDING_APPROVAL` record signed with
-   HMAC-SHA256, with an expiry and an idempotency key.
-3. Nothing is written to the legacy systems yet.
-4. A manager JWT approves → RBAC + signature + expiry checks → MCP mutation.
-5. Stage 7 re-reads the affected tickets and verifies the postcondition.
-6. A replay returns `ALREADY_EXECUTED_IDEMPOTENT`.
+1. A reachable Dolibarr instance with the API module enabled.
+2. A reachable Gitea instance with a repository for the issue desk.
+3. **Two** Dolibarr API users: one read-only, one allowed to create supplier
+   orders. Their API keys must differ.
+4. **Two** Gitea tokens: one read-only, one allowed to comment on issues. Their
+   tokens must differ.
+5. A Synapse account and API key (for hosted MCP servers).
 
-## 6. Verify
+Put these in `.env.local` (copy `.env.example`):
 
-```bash
-pytest -v tests/test_end_to_end.py
+```ini
+NEXUS_MODE=live
+SYNAPSE_JWT_SECRET=<random>
+SYNAPSE_APPROVAL_SECRET=<different random>
+
+DOLIBARR_BASE_URL=https://erp.example.com
+DOLIBARR_API_KEY=<read user key>
+DOLIBARR_WRITE_API_KEY=<write user key>
+
+GITEA_BASE_URL=https://git.example.com
+GITEA_TOKEN=<read token>
+GITEA_WRITE_TOKEN=<write token>
+GITEA_OWNER=<org or user>
+GITEA_REPO=support
+
+SYNAPSE_MCP_TRANSPORT=hosted
+SYNAPSE_DOLIBARR_SERVER_ID=<server id from synapse build>
+SYNAPSE_GITEA_SERVER_ID=<server id from synapse build>
 ```
 
-Covers: live SSE streaming and persistent MCP sessions, JWT RBAC, HMAC approval
-and post-execution verification, signature tampering, mutation-boundary
-idempotency, the N=15 composed-vs-granular benchmark, multi-agent coordination,
-automation sweep auth, approval expiry, JWT-derived agent identity, and degraded
-mode when one system is down.
+Generate the two secrets with:
 
-## 7. Run the benchmark manually
-
-```bash
-curl -s -X POST http://127.0.0.1:8000/api/benchmark/compare \
-  -H "Content-Type: application/json" \
-  -d '{"shipment_id":"SHP-9042"}'
+```powershell
+.\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-## 8. Regenerate the MCP servers with Synapse
+Then:
 
-```bash
-npm install -g @2ndbrainlabs-ai/synapse-cli
-# exact auto/custom commands: docs/SYNAPSE_BUILD.md
-powershell -File scripts/demo_discover.ps1   # live `--discover` demo
+```powershell
+.\.venv\Scripts\python.exe run.py
 ```
 
-## Configuration
+Open http://127.0.0.1:8000/console. The status chips must read **CONNECTED** for
+Dolibarr and Gitea. If they read **UNCONFIGURED** or **UNREACHABLE**, the console
+shows the exact reason — nothing is faked.
 
-| Variable | Default | Purpose |
-|---|---|---|
-| `SYNAPSE_CONTROL_DB_PATH` | `data/synapse_control.db` | Control-plane state |
-| `ORDERS_DB_PATH` | `data/orders_erp.db` | Orders ERP data |
-| `SUPPORT_DB_PATH` | `data/support_desk.db` | Support Desk data |
-| `ORDERS_API_URL` | `http://127.0.0.1:8101` | Orders ERP base URL |
-| `SUPPORT_API_URL` | `http://127.0.0.1:8102` | Support Desk base URL |
-| `SYNAPSE_SIGNING_SECRET` | dev default | JWT + HMAC signing key (set in production) |
-| `GROQ_API_KEY` | unset | Optional LLM summaries |
+### Rebuild the MCP servers against your instances
+
+The adapters define the contract, so the servers keep working as long as the
+adapters do. Rebuild after changing an adapter:
+
+```powershell
+# hosted build through the real CLI and API key
+cd integrations\dolibarr
+synapse build --auto --all-endpoints --discover --base-url http://127.0.0.1:8121 `
+  --server-name nexus-dolibarr
+```
+
+The same command shape works for `integrations\gitea` and `:8122`. Record the
+printed server id in `.env.local`, or let the console's **Build on Synapse**
+button record it for you.
+
+For an offline fallback:
+
+```powershell
+synapse build --local --provider groq --model openai/gpt-oss-120b `
+  --auto --all-endpoints --discover --base-url http://127.0.0.1:8121 `
+  --server-name nexus-dolibarr
+.\.venv\Scripts\python.exe scripts\patch_synapse_servers.py `
+  integrations\dolibarr\synapse_auto_server.py http://127.0.0.1:8121
+.\.venv\Scripts\python.exe scripts\sync_generated_tools.py
+```
+
+See [docs/SYNAPSE_BUILD.md](docs/SYNAPSE_BUILD.md) for both integrations.
+
+---
+
+## Verify
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q                       # 41 passed
+.\.venv\Scripts\python.exe scripts\verify_end_to_end.py       # live-stack checks
+```
+
+The end-to-end script exits non-zero and prints the tail of each service log if
+any check fails. It copies the control database, so it never mutates the demo
+state, and it removes the records it creates.
+
+---
 
 ## Troubleshooting
 
-- **No LLM output:** expected without `GROQ_API_KEY`; routing is rule-based.
-- **Port already in use:** stop stale `python` processes, or change the ports in
-  `run.py` and `ORDERS_API_URL` / `SUPPORT_API_URL`.
-- **SQLite locked:** WAL mode is enabled; close long-running manual connections.
+| Symptom | Cause | Fix |
+|---|---|---|
+| Status chip `UNCONFIGURED` | env var missing | fill `.env.local`, restart |
+| Status chip `UNREACHABLE` | wrong URL, TLS, or network | check `DOLIBARR_BASE_URL` / `GITEA_BASE_URL` |
+| `403` from Dolibarr | key belongs to the reader user | use `DOLIBARR_WRITE_API_KEY` for execution |
+| `403` on execution | the write credential is missing or lacks permission | create the dedicated write user/token |
+| `MCP error -32602` | argument type mismatch | the registry coerces to the generated tool schema; rebuild if the tool changed |
+| `port already in use` | a previous run is still up | stop it, or run the script with different ports |
+| MCP tool fails | hosted server or adapter not reachable | the investigation records `UNAVAILABLE` evidence; check `GET /api/nexus/integrations/{id}/mcp/server` |
+
+---
+
+## Where things live
+
+| Path | What |
+|---|---|
+| `agent_orchestrator/` | control plane |
+| `integrations/dolibarr/` | Dolibarr adapter + local MCP server fallback |
+| `integrations/gitea/` | Gitea adapter + local MCP server fallback |
+| `frontend/` | console (built to `frontend/dist`) |
+| `scripts/seed_vendors.py` | idempotent demo data for both vendors |
+| `scripts/verify_end_to_end.py` | full-path verification against the live stack |
+| `archive/legacy_vendors/` | retired ERPNext/Zammad code |
+| `docs/` | architecture, environment, provenance, status |

@@ -178,11 +178,139 @@ def init_control_db() -> None:
             state_value TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
+
+        -- ── v4: real external integrations ─────────────────────────────────
+        CREATE TABLE IF NOT EXISTS integration_configs (
+            integration_id TEXT PRIMARY KEY,
+            display_name TEXT NOT NULL,
+            base_url TEXT NOT NULL,
+            auth_mode TEXT NOT NULL,
+            read_only INTEGER NOT NULL DEFAULT 1,
+            status TEXT NOT NULL,
+            last_checked_at TEXT,
+            details_json TEXT NOT NULL DEFAULT '{}'
+        );
+
+        CREATE TABLE IF NOT EXISTS synapse_builds (
+            build_id TEXT PRIMARY KEY,
+            integration_id TEXT NOT NULL,
+            cli_version TEXT NOT NULL,
+            mode TEXT NOT NULL,
+            provider TEXT,
+            model TEXT,
+            project_dir TEXT NOT NULL,
+            server_name TEXT,
+            status TEXT NOT NULL,
+            exit_code INTEGER,
+            generated_path TEXT,
+            tool_count INTEGER NOT NULL DEFAULT 0,
+            started_at TEXT NOT NULL,
+            finished_at TEXT,
+            stdout TEXT,
+            stderr TEXT,
+            metadata_json TEXT NOT NULL DEFAULT '{}'
+        );
+
+        CREATE TABLE IF NOT EXISTS generated_tools (
+            build_id TEXT NOT NULL REFERENCES synapse_builds(build_id) ON DELETE CASCADE,
+            tool_name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            input_schema_json TEXT NOT NULL DEFAULT '{}',
+            server_path TEXT NOT NULL,
+            discovered_at TEXT NOT NULL,
+            PRIMARY KEY (build_id, tool_name)
+        );
+
+        CREATE TABLE IF NOT EXISTS entity_mappings (
+            mapping_id TEXT PRIMARY KEY,
+            nexus_entity TEXT NOT NULL,
+            dolibarr_ref TEXT,
+            gitea_ref TEXT,
+            method TEXT NOT NULL,
+            confidence REAL NOT NULL,
+            verified INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE (nexus_entity, dolibarr_ref, gitea_ref)
+        );
+
+        CREATE TABLE IF NOT EXISTS model_invocations (
+            invocation_id TEXT PRIMARY KEY,
+            investigation_id TEXT,
+            provider TEXT NOT NULL,
+            model TEXT NOT NULL,
+            purpose TEXT NOT NULL,
+            request_hash TEXT NOT NULL,
+            response_hash TEXT,
+            latency_ms REAL NOT NULL DEFAULT 0,
+            status TEXT NOT NULL,
+            error TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS investigation_steps (
+            step_id TEXT PRIMARY KEY,
+            investigation_id TEXT NOT NULL,
+            sequence INTEGER NOT NULL,
+            capability TEXT NOT NULL,
+            arguments_json TEXT NOT NULL,
+            status TEXT NOT NULL,
+            latency_ms REAL NOT NULL DEFAULT 0,
+            evidence_id TEXT,
+            error TEXT,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS action_receipts (
+            receipt_id TEXT PRIMARY KEY,
+            execution_id TEXT NOT NULL,
+            action_type TEXT NOT NULL,
+            target_system TEXT NOT NULL,
+            target_record TEXT NOT NULL,
+            request_json TEXT NOT NULL,
+            response_json TEXT NOT NULL,
+            verified INTEGER NOT NULL,
+            verification_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS investigation_events (
+            event_id TEXT PRIMARY KEY,
+            investigation_id TEXT NOT NULL,
+            sequence INTEGER NOT NULL,
+            event_type TEXT NOT NULL,
+            timestamp TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            UNIQUE (investigation_id, sequence)
+        );
+
+        CREATE TABLE IF NOT EXISTS integration_health (
+            integration_id TEXT PRIMARY KEY,
+            status TEXT NOT NULL,
+            latency_ms REAL NOT NULL DEFAULT 0,
+            checked_at TEXT NOT NULL,
+            detail_json TEXT NOT NULL DEFAULT '{}'
+        );
         """
     )
 
+    # v5: persist the exact canonical payload that was signed. Without this a
+    # live re-read of the target record could make a legitimate approval look
+    # tampered after an unrelated update.
+    approval_columns = {row[1] for row in cur.execute("PRAGMA table_info(approvals)").fetchall()}
+    if "canonical_json" not in approval_columns:
+        cur.execute("ALTER TABLE approvals ADD COLUMN canonical_json TEXT NOT NULL DEFAULT '{}'")
+
+    # v6: the vendor estate moved from ERPNext/Zammad to Dolibarr/Gitea. Rename
+    # the stored cross-system identifiers so an audit reads truthfully.
+    mapping_columns = {row[1] for row in cur.execute("PRAGMA table_info(entity_mappings)").fetchall()}
+    if "erpnext_ref" in mapping_columns:
+        cur.execute("ALTER TABLE entity_mappings RENAME COLUMN erpnext_ref TO dolibarr_ref")
+    if "zammad_ref" in mapping_columns:
+        cur.execute("ALTER TABLE entity_mappings RENAME COLUMN zammad_ref TO gitea_ref")
+
     if cur.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 0:
         cur.execute("INSERT INTO schema_migrations VALUES (3, ?)", (utc_now(),))
+    cur.execute("INSERT OR IGNORE INTO schema_migrations VALUES (4, ?)", (utc_now(),))
 
     if cur.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
         now = utc_now()

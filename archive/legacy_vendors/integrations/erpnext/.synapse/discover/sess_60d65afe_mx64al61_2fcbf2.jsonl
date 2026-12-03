@@ -1,0 +1,3 @@
+{"type":"session_open","session_id":"sess_60d65afe_mx64al61_2fcbf2","mode":"auto","repo_hash":"5cd57bcaa76aaabedd86813d36c38f0f4940b2ed98d9591e6b18fa9252fbdbff","working_dir":"C:\\Users\\asus\\Downloads\\synapse-nexus-copilot\\integrations\\erpnext","cli_version":"0.1.9","started_at":1796215436715,"deadline_at":1796216336715}
+{"type":"file_scanned","at":1796215436802,"_truncated":true,"note":"record exceeded 3072B before appending"}
+{"type":"session_done","endpoints_count":11,"functions_count":0,"at":1796215436810}

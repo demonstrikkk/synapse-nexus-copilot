@@ -1,0 +1,252 @@
+{
+  "_comment": "Synthetic fixture data for scripts/upstream_sandbox.py. This is a conformance harness that emulates the ERPNext (Frappe) and Zammad REST APIs so the full Nexus path can be exercised without a live instance. It is not the product's data source.",
+  "frappe": {
+    "Customer": [
+      {
+        "name": "Apex Components",
+        "customer_name": "Apex Components",
+        "customer_type": "Company",
+        "customer_group": "Commercial",
+        "territory": "North",
+        "email_id": "ops@apex.example",
+        "mobile_no": "+1-555-0100",
+        "modified": "2026-11-30 09:12:44"
+      },
+      {
+        "name": "Apex Components Limited",
+        "customer_name": "Apex Components Limited",
+        "customer_type": "Company",
+        "customer_group": "Commercial",
+        "territory": "South",
+        "email_id": "finance@apex-ltd.example",
+        "mobile_no": "+1-555-0111",
+        "modified": "2026-11-29 15:03:10"
+      },
+      {
+        "name": "Northwind Traders",
+        "customer_name": "Northwind Traders",
+        "customer_type": "Company",
+        "customer_group": "Retail",
+        "territory": "West",
+        "email_id": "buyer@northwind.example",
+        "mobile_no": "+1-555-0122",
+        "modified": "2026-11-28 11:20:00"
+      }
+    ],
+    "Sales Order": [
+      {
+        "name": "SAL-ORD-2026-00042",
+        "customer": "Apex Components",
+        "customer_name": "Apex Components",
+        "transaction_date": "2026-11-20",
+        "delivery_date": "2026-11-27",
+        "status": "To Deliver and Bill",
+        "grand_total": 14500.0,
+        "currency": "USD",
+        "modified": "2026-11-29 08:40:12",
+        "items": [
+          {"item_code": "ITEM-ROTOR", "qty": 40, "rate": 250.0, "amount": 10000.0},
+          {"item_code": "ITEM-BEARING", "qty": 100, "rate": 45.0, "amount": 4500.0}
+        ]
+      },
+      {
+        "name": "SAL-ORD-2026-00043",
+        "customer": "Apex Components",
+        "customer_name": "Apex Components",
+        "transaction_date": "2026-11-22",
+        "delivery_date": "2026-11-30",
+        "status": "To Deliver and Bill",
+        "grand_total": 900.0,
+        "currency": "USD",
+        "modified": "2026-11-29 08:41:00",
+        "items": [
+          {"item_code": "ITEM-BEARING", "qty": 20, "rate": 45.0, "amount": 900.0}
+        ]
+      },
+      {
+        "name": "SAL-ORD-2026-00044",
+        "customer": "Northwind Traders",
+        "customer_name": "Northwind Traders",
+        "transaction_date": "2026-11-25",
+        "delivery_date": "2026-12-02",
+        "status": "To Deliver and Bill",
+        "grand_total": 2500.0,
+        "currency": "USD",
+        "modified": "2026-11-26 10:00:00",
+        "items": [
+          {"item_code": "ITEM-ROTOR", "qty": 10, "rate": 250.0, "amount": 2500.0}
+        ]
+      }
+    ],
+    "Delivery Note": [
+      {
+        "name": "DN-2026-0007",
+        "customer": "Apex Components",
+        "customer_name": "Apex Components",
+        "posting_date": "2026-11-28",
+        "status": "To Bill",
+        "modified": "2026-11-28 17:05:31",
+        "items": [
+          {"item_code": "ITEM-BEARING", "qty": 100, "against_sales_order": "SAL-ORD-2026-00042"}
+        ]
+      },
+      {
+        "name": "DN-2026-0006",
+        "customer": "Northwind Traders",
+        "customer_name": "Northwind Traders",
+        "posting_date": "2026-11-24",
+        "status": "Completed",
+        "modified": "2026-11-24 12:00:00",
+        "items": [
+          {"item_code": "ITEM-ROTOR", "qty": 10, "against_sales_order": "SAL-ORD-2026-00044"}
+        ]
+      }
+    ],
+    "Item": [
+      {
+        "name": "ITEM-ROTOR",
+        "item_name": "Rotor Assembly",
+        "item_group": "Components",
+        "stock_uom": "Nos",
+        "is_stock_item": 1,
+        "standard_rate": 250.0,
+        "reorder_levels": [
+          {"warehouse": "Main - ADC", "warehouse_reorder_level": 50, "warehouse_reorder_qty": 100}
+        ],
+        "supplier_items": [{"supplier": "Rotor Works"}],
+        "modified": "2026-11-29 09:00:00"
+      },
+      {
+        "name": "ITEM-BEARING",
+        "item_name": "Bearing 6204",
+        "item_group": "Components",
+        "stock_uom": "Nos",
+        "is_stock_item": 1,
+        "standard_rate": 45.0,
+        "reorder_levels": [
+          {"warehouse": "Main - ADC", "warehouse_reorder_level": 120, "warehouse_reorder_qty": 240}
+        ],
+        "supplier_items": [{"supplier": "Bearing Co"}],
+        "modified": "2026-11-29 09:00:00"
+      }
+    ],
+    "Bin": [
+      {
+        "name": "BIN-ROTOR-MAIN",
+        "item_code": "ITEM-ROTOR",
+        "warehouse": "Main - ADC",
+        "actual_qty": 12,
+        "projected_qty": 12,
+        "reserved_qty": 40,
+        "ordered_qty": 0,
+        "valuation_rate": 250.0,
+        "modified": "2026-11-29 09:05:00"
+      },
+      {
+        "name": "BIN-BEARING-MAIN",
+        "item_code": "ITEM-BEARING",
+        "warehouse": "Main - ADC",
+        "actual_qty": 300,
+        "projected_qty": 300,
+        "reserved_qty": 120,
+        "ordered_qty": 0,
+        "valuation_rate": 45.0,
+        "modified": "2026-11-29 09:05:00"
+      }
+    ],
+    "Supplier": [
+      {
+        "name": "Rotor Works",
+        "supplier_name": "Rotor Works",
+        "supplier_group": "Component Suppliers",
+        "email_id": "sales@rotorworks.example",
+        "modified": "2026-11-20 09:00:00"
+      },
+      {
+        "name": "Bearing Co",
+        "supplier_name": "Bearing Co",
+        "supplier_group": "Component Suppliers",
+        "email_id": "orders@bearingco.example",
+        "modified": "2026-11-20 09:00:00"
+      }
+    ],
+    "Purchase Order": []
+  },
+  "zammad": {
+    "ticket_states": [
+      {"id": 1, "name": "new", "state_type_id": 1},
+      {"id": 2, "name": "open", "state_type_id": 2},
+      {"id": 3, "name": "pending reminder", "state_type_id": 3},
+      {"id": 4, "name": "closed", "state_type_id": 4},
+      {"id": 7, "name": "pending close", "state_type_id": 3}
+    ],
+    "ticket_priorities": [
+      {"id": 1, "name": "1 low"},
+      {"id": 2, "name": "2 normal"},
+      {"id": 3, "name": "3 high"}
+    ],
+    "groups": [
+      {"id": 1, "name": "Sales"},
+      {"id": 2, "name": "Billing"},
+      {"id": 3, "name": "Logistics"}
+    ],
+    "organizations": [
+      {"id": 7001, "name": "Apex Components", "member_ids": [9001], "updated_at": "2026-11-30T12:00:00Z"}
+    ],
+    "users": [
+      {
+        "id": 9001,
+        "login": "ops@apex.example",
+        "email": "ops@apex.example",
+        "firstname": "Apex",
+        "lastname": "Operations",
+        "organization_id": 7001
+      },
+      {
+        "id": 77,
+        "login": "agent.maya",
+        "email": "maya.lin@nexus.example",
+        "firstname": "Maya",
+        "lastname": "Lin",
+        "organization_id": null
+      }
+    ],
+    "tickets": [
+      {
+        "id": 501,
+        "number": "20501",
+        "title": "Delivery for SAL-ORD-2026-00042 is late",
+        "state_id": 2,
+        "priority_id": 3,
+        "group_id": 3,
+        "customer_id": 9001,
+        "organization_id": 7001,
+        "owner_id": 77,
+        "created_at": "2026-11-28T12:00:00Z",
+        "updated_at": "2026-11-30T12:00:00Z"
+      },
+      {
+        "id": 502,
+        "number": "20502",
+        "title": "Invoice question for November",
+        "state_id": 2,
+        "priority_id": 2,
+        "group_id": 2,
+        "customer_id": 9001,
+        "organization_id": 7001,
+        "owner_id": 77,
+        "created_at": "2026-11-27T12:00:00Z",
+        "updated_at": "2026-11-29T12:00:00Z"
+      }
+    ],
+    "articles": {
+      "501": [
+        {"id": 1, "ticket_id": 501, "body": "Customer reports the shipment is late.", "internal": false, "type": "web", "created_at": "2026-11-28T12:01:00Z"},
+        {"id": 2, "ticket_id": 501, "body": "Checked with warehouse; awaiting carrier update.", "internal": true, "type": "note", "created_at": "2026-11-29T09:30:00Z"}
+      ],
+      "502": [
+        {"id": 3, "ticket_id": 502, "body": "Please resend the invoice.", "internal": false, "type": "email", "created_at": "2026-11-27T12:01:00Z"}
+      ]
+    }
+  }
+}

@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "repo_hash": "4d669db9e5d3bd1f28ebcef96723ade4b98e447dddda7cae8267351c7610db9f",
+  "language": "python",
+  "framework": "fastapi",
+  "package_import_root": "main",
+  "captured_functions": false,
+  "files": {
+    "main.py": {
+      "sha": "74c3a0cadc4e16db05dabd132cbdeb179c360849cf91abe3e05109e96fe078da",
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/health",
+          "handler_module": "main",
+          "handler_qualname": "health",
+          "description": "Report adapter health, the authenticated Gitea user and the desk repository.",
+          "payload_example": null,
+          "headers_hint": [],
+          "suggested_tool_name": "health",
+          "file_path": "main.py",
+          "start_line": 48,
+          "end_line": 63
+        },
+        {
+          "method": "GET",
+          "path": "/issues",
+          "handler_module": "main",
+          "handler_qualname": "list_issues",
+          "description": "List issues in the support repository, optionally filtered by state or label.",
+          "payload_example": null,
+          "headers_hint": [],
+          "suggested_tool_name": "list_issues",
+          "file_path": "main.py",
+          "start_line": 67,
+          "end_line": 78
+        },
+        {
+          "method": "GET",
+          "path": "/issues/{number}",
+          "handler_module": "main",
+          "handler_qualname": "get_issue",
+          "description": "Read one issue by number, including its labels and comment count.",
+          "payload_example": null,
+          "headers_hint": [],
+          "suggested_tool_name": "get_issue",
+          "file_path": "main.py",
+          "start_line": 82,
+          "end_line": 88
+        },
+        {
+          "method": "GET",
+          "path": "/issues/{number}/comments",
+          "handler_module": "main",
+          "handler_qualname": "list_comments",
+          "description": "List the comments on one issue in chronological order.",
+          "payload_example": null,
+          "headers_hint": [],
+          "suggested_tool_name": "list_comments",
+          "file_path": "main.py",
+          "start_line": 92,
+          "end_line": 99
+        },
+        {
+          "method": "GET",
+          "path": "/labels",
+          "handler_module": "main",
+          "handler_qualname": "list_labels",
+          "description": "List the labels configured on the support repository.",
+          "payload_example": null,
+          "headers_hint": [],
+          "suggested_tool_name": "list_labels",
+          "file_path": "main.py",
+          "start_line": 103,
+          "end_line": 110
+        }
+      ],
+      "functions": []
+    }
+  },
+  "lines_scanned": 110,
+  "updated_at": 1796328385463
+}

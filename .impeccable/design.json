@@ -1,0 +1,241 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-02T20:40:00.000Z",
+  "title": "Design System: Synapse Nexus",
+  "extensions": {
+    "colorMeta": {
+      "ink-950": {
+        "role": "neutral",
+        "displayName": "Felt Ground",
+        "canonical": "#080a09",
+        "tonalRamp": ["#050706", "#080a09", "#0d110e", "#131813", "#1a211b", "#232b24", "#333d35", "#4a564a"]
+      },
+      "ink-900": {
+        "role": "neutral",
+        "displayName": "Desk Ink",
+        "canonical": "#0a0d0b",
+        "tonalRamp": ["#060807", "#0a0d0b", "#0f1310", "#151a16", "#1c231d", "#262e27", "#364038", "#4d594e"]
+      },
+      "ink-850": {
+        "role": "neutral",
+        "displayName": "Quiet Panel",
+        "canonical": "#0d110e",
+        "tonalRamp": ["#070907", "#0d110e", "#121713", "#181f19", "#202820", "#2a342b", "#3b473c", "#536153"]
+      },
+      "ink-800": {
+        "role": "neutral",
+        "displayName": "Panel Plate",
+        "canonical": "#101411",
+        "tonalRamp": ["#080b09", "#101411", "#161c17", "#1d241e", "#252e26", "#303b31", "#425044", "#5b6b5c"]
+      },
+      "bone-100": {
+        "role": "neutral",
+        "displayName": "Bone Ink",
+        "canonical": "#e8e2d3",
+        "tonalRamp": ["#2a2721", "#4b463d", "#6b6457", "#877f70", "#a39b89", "#b7af9c", "#d5cdbb", "#f6f2e7"]
+      },
+      "bone-400": {
+        "role": "neutral",
+        "displayName": "Bone Muted",
+        "canonical": "#a39b89",
+        "tonalRamp": ["#2a2721", "#4b463d", "#6b6457", "#877f70", "#a39b89", "#b7af9c", "#d5cdbb", "#f6f2e7"]
+      },
+      "bone-500": {
+        "role": "neutral",
+        "displayName": "Bone Faint",
+        "canonical": "#877f70",
+        "tonalRamp": ["#2a2721", "#4b463d", "#6b6457", "#877f70", "#a39b89", "#b7af9c", "#d5cdbb", "#f6f2e7"]
+      },
+      "brass-400": {
+        "role": "primary",
+        "displayName": "Brass Mechanism",
+        "canonical": "#d2a85f",
+        "tonalRamp": ["#3a2b12", "#55401a", "#6a4f23", "#8e6b31", "#b98f45", "#d2a85f", "#e3c286", "#f0dcae"]
+      },
+      "brass-500": {
+        "role": "primary",
+        "displayName": "Brass Pressed",
+        "canonical": "#b98f45",
+        "tonalRamp": ["#3a2b12", "#55401a", "#6a4f23", "#8e6b31", "#b98f45", "#d2a85f", "#e3c286", "#f0dcae"]
+      },
+      "verdigris-400": {
+        "role": "secondary",
+        "displayName": "Verdigris Verified",
+        "canonical": "#79b199",
+        "tonalRamp": ["#17332a", "#24493c", "#3d6b5b", "#55907a", "#79b199", "#94c4ae", "#b6d8c8", "#d9ece3"]
+      },
+      "oxblood-400": {
+        "role": "tertiary",
+        "displayName": "Oxblood Refused",
+        "canonical": "#c4736a",
+        "tonalRamp": ["#2c1512", "#4a231e", "#7c3d36", "#a3554c", "#c4736a", "#d6948b", "#e3a89f", "#f2cdc7"]
+      }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Display", "purpose": "The hero claim on the public page only." },
+      "headline": { "displayName": "Headline", "purpose": "Section openers on the public page and console view titles." },
+      "body": { "displayName": "Body", "purpose": "Prose, findings, and explanations. Capped at 68ch." },
+      "label": { "displayName": "Label", "purpose": "Field labels, table headers, and section markers. Uppercase mono." }
+    },
+    "shadows": [
+      {
+        "name": "plate",
+        "value": "inset 0 1px 0 rgba(246,242,231,0.035), 0 1px 2px rgba(0,0,0,0.35)",
+        "purpose": "Panels and dockets at rest; a machined plate rather than a floating card."
+      },
+      {
+        "name": "focus-halo",
+        "value": "0 0 0 3px rgba(210,168,95,0.12)",
+        "purpose": "Focused inputs only."
+      },
+      {
+        "name": "seal-glow",
+        "value": "0 0 6px rgba(210,168,95,0.55)",
+        "purpose": "The active navigation tick: the single point of brass light in the sidebar."
+      }
+    ],
+    "motion": [
+      { "name": "ease-out", "value": "cubic-bezier(0.23, 1, 0.32, 1)", "purpose": "Default arrival and reveal easing." },
+      { "name": "ease-in-out", "value": "cubic-bezier(0.77, 0, 0.175, 1)", "purpose": "Symmetrical state changes." },
+      { "name": "ease-drawer", "value": "cubic-bezier(0.32, 0.72, 0, 1)", "purpose": "The mobile navigation drawer." },
+      { "name": "duration-press", "value": "140ms", "purpose": "Button press scale." },
+      { "name": "duration-state", "value": "160ms", "purpose": "Hover and focus color changes." },
+      { "name": "duration-reveal", "value": "620ms", "purpose": "Scroll reveal, once, never replayed." }
+    ],
+    "breakpoints": [
+      { "name": "sm", "value": "640px" },
+      { "name": "md", "value": "768px" },
+      { "name": "lg", "value": "1024px" },
+      { "name": "xl", "value": "1280px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one action a view exists for: brass ground, dark ink, 600 weight.",
+      "html": "<button class=\"ds-btn-solid\">Run investigation</button>",
+      "css": ".ds-btn-solid { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 1px solid #d2a85f; border-radius: 2px; padding: 7px 12px; font-family: 'Archivo', 'Segoe UI', system-ui, sans-serif; font-size: 12px; font-weight: 600; line-height: 1.2; color: #14100a; background: #d2a85f; cursor: pointer; transition: background-color 160ms ease, border-color 160ms ease, transform 140ms cubic-bezier(0.23,1,0.32,1); } .ds-btn-solid:hover { background: #e3c286; border-color: #e3c286; } .ds-btn-solid:active { transform: scale(0.975); } .ds-btn-solid:focus-visible { outline: 1px solid #d2a85f; outline-offset: 2px; }"
+    },
+    {
+      "name": "Ghost Button",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "Secondary action: translucent bone ground with a warm hairline border.",
+      "html": "<button class=\"ds-btn\">View receipt</button>",
+      "css": ".ds-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 1px solid rgba(232,226,211,0.17); border-radius: 2px; padding: 7px 12px; font-family: 'Archivo', 'Segoe UI', system-ui, sans-serif; font-size: 12px; font-weight: 500; line-height: 1.2; color: #e8e2d3; background: rgba(232,226,211,0.03); cursor: pointer; transition: background-color 160ms ease, border-color 160ms ease, transform 140ms cubic-bezier(0.23,1,0.32,1); } .ds-btn:hover { background: rgba(232,226,211,0.07); border-color: rgba(232,226,211,0.26); } .ds-btn:active { transform: scale(0.975); } .ds-btn:focus-visible { outline: 1px solid #d2a85f; outline-offset: 2px; }"
+    },
+    {
+      "name": "Danger Button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "Refusal action only: refuse an approval, revoke a proposal.",
+      "html": "<button class=\"ds-btn-danger\">Refuse</button>",
+      "css": ".ds-btn-danger { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 1px solid rgba(196,115,106,0.45); border-radius: 2px; padding: 7px 12px; font-family: 'Archivo', 'Segoe UI', system-ui, sans-serif; font-size: 12px; font-weight: 500; color: #e3a89f; background: rgba(196,115,106,0.1); cursor: pointer; transition: background-color 160ms ease, border-color 160ms ease; } .ds-btn-danger:hover { background: rgba(196,115,106,0.18); border-color: rgba(196,115,106,0.7); } .ds-btn-danger:focus-visible { outline: 1px solid #d2a85f; outline-offset: 2px; }"
+    },
+    {
+      "name": "Field",
+      "kind": "input",
+      "refersTo": "field",
+      "description": "Investigation query and approval notes. Dark ground, warm border, brass focus halo.",
+      "html": "<input class=\"ds-field\" placeholder=\"Ask a cross-system question\" />",
+      "css": ".ds-field { width: 100%; box-sizing: border-box; border: 1px solid rgba(232,226,211,0.17); border-radius: 2px; background: rgba(8,10,9,0.72); padding: 7px 10px; font-family: 'Archivo', 'Segoe UI', system-ui, sans-serif; font-size: 13px; line-height: 1.55; color: #e8e2d3; outline: none; transition: border-color 160ms ease, box-shadow 160ms ease, background-color 160ms ease; } .ds-field::placeholder { color: #877f70; } .ds-field:focus { border-color: rgba(210,168,95,0.65); box-shadow: 0 0 0 3px rgba(210,168,95,0.12); background: rgba(8,10,9,0.9); }"
+    },
+    {
+      "name": "Chip",
+      "kind": "chip",
+      "refersTo": "chip",
+      "description": "Status marker: mono label with a 5px state dot. Never filled with color.",
+      "html": "<span class=\"ds-chip\"><span class=\"ds-chip-dot\" style=\"color:#79b199\"></span>VERIFIED</span>",
+      "css": ".ds-chip { display: inline-flex; align-items: center; gap: 5px; border: 1px solid rgba(232,226,211,0.17); border-radius: 2px; padding: 1px 5px; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 10px; letter-spacing: 0.06em; line-height: 1.6; color: #a39b89; white-space: nowrap; } .ds-chip-dot { display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: currentColor; flex: none; }"
+    },
+    {
+      "name": "Panel",
+      "kind": "card",
+      "refersTo": "panel",
+      "description": "The base container: tonal plate, 1px warm hairline, 2px corners.",
+      "html": "<div class=\"ds-panel\"><div class=\"ds-panel-label\">EVIDENCE</div><p class=\"ds-panel-body\">ERPNext · Sales Order SAL-ORD-2026-00042 · status To Deliver and Bill</p></div>",
+      "css": ".ds-panel { position: relative; border: 1px solid rgba(232,226,211,0.1); border-radius: 2px; background: linear-gradient(180deg, #111613 0%, #0e120f 100%); box-shadow: inset 0 1px 0 rgba(246,242,231,0.035), 0 1px 2px rgba(0,0,0,0.35); padding: 16px; } .ds-panel-label { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: #877f70; } .ds-panel-body { margin: 8px 0 0; font-family: 'Archivo', 'Segoe UI', system-ui, sans-serif; font-size: 13px; line-height: 1.6; color: #e8e2d3; }"
+    },
+    {
+      "name": "Nav Item",
+      "kind": "nav",
+      "refersTo": "nav-item",
+      "description": "Sidebar destination. Active state is a 1px brass tick with a seal glow, not a filled block.",
+      "html": "<button class=\"ds-nav-item ds-nav-active\">Approvals<span class=\"ds-nav-count\">2</span></button>",
+      "css": ".ds-nav-item { position: relative; display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 8px; border: 0; border-radius: 2px; padding: 5px 8px 5px 11px; background: transparent; text-align: left; font-family: 'Archivo', 'Segoe UI', system-ui, sans-serif; font-size: 12px; color: #a39b89; cursor: pointer; transition: background-color 150ms ease, color 150ms ease; } .ds-nav-item:hover { background: rgba(232,226,211,0.045); color: #e8e2d3; } .ds-nav-active { background: rgba(232,226,211,0.07); color: #f6f2e7; font-weight: 500; } .ds-nav-active::before { content: ''; position: absolute; left: 0; top: 50%; height: 11px; width: 1px; transform: translateY(-50%); background: #d2a85f; box-shadow: 0 0 6px rgba(210,168,95,0.55); } .ds-nav-count { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 10px; color: #877f70; }"
+    },
+    {
+      "name": "Seal",
+      "kind": "custom",
+      "refersTo": "seal",
+      "description": "A stamped custody mark: mono, uppercase, currentColor border, 2px corners.",
+      "html": "<span class=\"ds-seal\" style=\"color:#d2a85f\">SIGNED</span>",
+      "css": ".ds-seal { display: inline-flex; align-items: center; justify-content: center; border: 1px solid currentColor; border-radius: 2px; padding: 1px 5px; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 9px; font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase; line-height: 1.5; }"
+    },
+    {
+      "name": "Docket",
+      "kind": "custom",
+      "refersTo": "docket",
+      "description": "The product artifact: a bordered sheet with a drawn perforated left edge and ruled rows.",
+      "html": "<div class=\"ds-docket\"><div class=\"ds-docket-head\"><span>INV-7C41</span><span>2026-12-02 20:14Z</span></div><div class=\"ds-docket-row\"><span class=\"ds-docket-src\">ERP</span><span>SAL-ORD-2026-00042 · To Deliver and Bill</span></div><div class=\"ds-docket-row\"><span class=\"ds-docket-src\">ZAM</span><span>#501 · high · delivery delay</span></div></div>",
+      "css": ".ds-docket { position: relative; border: 1px solid rgba(232,226,211,0.17); border-radius: 2px; background: linear-gradient(180deg, rgba(246,242,231,0.035) 0%, rgba(246,242,231,0) 40%), #0d110e; padding: 14px 16px 14px 20px; } .ds-docket::before { content: ''; position: absolute; inset: 0 auto 0 0; width: 3px; background-image: radial-gradient(circle at 1.5px 3px, #080a09 1.4px, transparent 1.6px); background-size: 3px 7px; background-repeat: repeat-y; opacity: 0.9; } .ds-docket-head { display: flex; justify-content: space-between; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 9px; letter-spacing: 0.1em; color: #877f70; text-transform: uppercase; } .ds-docket-row { display: flex; gap: 10px; border-top: 1px solid rgba(232,226,211,0.07); padding: 7px 0; font-family: 'Archivo', 'Segoe UI', system-ui, sans-serif; font-size: 11px; color: #e8e2d3; } .ds-docket-src { flex: none; width: 30px; font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 9px; letter-spacing: 0.08em; color: #79b199; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Night-Shift Dispatch Docket",
+    "overview": "Nexus is the desk where an operations team runs two systems that do not talk to each other, at an hour when nobody is watching. The surface is instrumentation: dark, quiet, dense with ruled lines and tabular figures. The artifact it produces is a docket: a chain-of-custody paper trail with a signature line, a pre-state, an expiry, and a stamp that says whether the change actually landed.\n\nThe palette is material rather than decorative. A green-black felt ground carries bone-colored ink; brass marks the mechanism (controls, focus, the one action worth taking); verdigris marks what has been verified by re-reading the record; oxblood marks what was refused, stale, or failed. Color is never used for ornament, only for custody state. The same world serves the public product page and the operator console, because the promise on the page is the same promise the console enforces.\n\nDensity is deliberate. Ledgers use 10-13px type, tabular numerals, 1px rules, and 2px corners. Motion is restrained and physical: content arrives once, rows strike in sequence, the verification seal presses down. Nothing loops, nothing bounces, and everything is visible by default so a stalled animation can never hide a fact.",
+    "keyCharacteristics": [
+      "Green-black felt ground with warm bone ink, never cold grey.",
+      "Brass is the only interactive accent; it is scarce and earns attention.",
+      "Custody colors: verdigris = verified, oxblood = refused or failed.",
+      "2px corners, 1px warm hairlines, no pills, no soft cards.",
+      "Mono for identifiers, quantities, labels, and anything that must align.",
+      "Motion explains a state change; it never performs for its own sake."
+    ],
+    "rules": [
+      {
+        "name": "The Custody Color Rule",
+        "body": "Brass means \"you can act\", verdigris means \"the record confirms it\", oxblood means \"the record refused it\". A color outside those three meanings is a bug.",
+        "section": "colors"
+      },
+      {
+        "name": "The One Brass Rule",
+        "body": "Brass covers well under 10% of any screen. If two elements compete for it, one of them is not the action.",
+        "section": "colors"
+      },
+      {
+        "name": "The Mono-For-Facts Rule",
+        "body": "If it is an ID, a quantity, a timestamp, a hash, or a system name, it is JetBrains Mono. If it is a sentence a human wrote, it is Archivo.",
+        "section": "typography"
+      },
+      {
+        "name": "The Tabular Rule",
+        "body": "Any column of numbers uses font-variant-numeric: tabular-nums. Misaligned digits in a ledger are a defect.",
+        "section": "typography"
+      },
+      {
+        "name": "The Hairline Rule",
+        "body": "Separation is a warm 1px line. If you reach for a shadow to separate two regions, the answer is a rule.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do use the 4px spacing scale and 1px warm hairlines for all separation.",
+      "Do keep brass to the single primary action per view plus focus and the active nav tick.",
+      "Do set identifiers, quantities, timestamps, and hashes in JetBrains Mono with tabular numerals.",
+      "Do make content visible by default; animations may only add arrival, never gate visibility.",
+      "Do pair every state color with a word (\"VERIFIED\", \"REFUSED\", \"STALE\"); color alone is never the message.",
+      "Do honor prefers-reduced-motion by removing arrival transforms entirely."
+    ],
+    "donts": [
+      "Don't use gradient hero blobs, glassmorphism, glows, or purple-blue SaaS gradients.",
+      "Don't use pill radii, floating cards without rules, or drop shadows for separation.",
+      "Don't animate anything that loops in the operator's peripheral vision; only live indicators may pulse, and only while genuinely live.",
+      "Don't show a spinner or progress bar that is not backed by a real event.",
+      "Don't use oxblood or verdigris decoratively; both are custody states.",
+      "Don't exceed 68ch for prose or 15ch per display line."
+    ]
+  }
+}

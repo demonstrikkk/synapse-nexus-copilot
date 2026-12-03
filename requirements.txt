@@ -2,7 +2,7 @@
 fastapi>=0.100.0
 uvicorn>=0.23.0
 httpx>=0.24.0
-mcp>=1.0.0
+mcp>=1.0.0,<2.0.0
 pydantic>=2.0.0
 pytest>=8.0.0
 requests>=2.31.0
@@ -10,3 +10,8 @@ requests>=2.31.0
 # Optional: LLM-assisted summaries/plans. The agent is fully functional without it
 # because routing, risk math, and evidence are deterministic.
 groq>=0.30.0
+
+# Opt-in council pipeline (agent_orchestrator/council). Imported lazily, so the
+# default investigation path does not require these at runtime.
+langgraph>=1.2.0
+langchain-core>=1.9.0

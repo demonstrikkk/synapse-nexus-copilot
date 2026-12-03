@@ -1,0 +1,59 @@
+================================================================================
+PROJECT SCHEMA
+================================================================================
+
+DIRECTORY STRUCTURE:
+--------------------------------------------------------------------------------
+dolibarr/
+├── .env.example
+├── main.py
+└── synapse_auto_server.py
+
+================================================================================
+MODULE DETAILS:
+================================================================================
+
+Module: main
+File: C:\Users\asus\Downloads\synapse-nexus-copilot\integrations\dolibarr\main.py
+--------------------------------------------------------------------------------
+Imports: sys, pathlib, fastapi, agent_orchestrator.config, agent_orchestrator.integrations.dolibarr_client
+
+Functions (11):
+  • _client() -> DolibarrClient
+  • _fail(exc) -> HTTPException
+  • health() -> dict
+    Report adapter health and the authenticated Dolibarr user.
+  • list_customers(search, limit) -> dict
+    List Dolibarr customers, optionally filtered by a search fra
+  • get_customer(customer_id) -> dict
+    Read one Dolibarr customer by its numeric id.
+  • list_suppliers(search, limit) -> dict
+    List Dolibarr suppliers, optionally filtered by a search fra
+  • list_products(search, limit) -> dict
+    List Dolibarr products including current stock and reorder l
+  • get_product(product_id) -> dict
+    Read one Dolibarr product including current stock and reorde
+  • list_sales_orders(customer_id, status, limit) -> dict
+    List Dolibarr sales orders, optionally filtered by customer 
+  • get_sales_order(order_id) -> dict
+    Read one Dolibarr sales order including its product lines.
+  • list_supplier_orders(supplier_id, limit) -> dict
+    List Dolibarr supplier orders, optionally filtered by suppli
+
+
+Module: synapse_auto_server
+File: C:\Users\asus\Downloads\synapse-nexus-copilot\integrations\dolibarr\synapse_auto_server.py
+--------------------------------------------------------------------------------
+Imports: os, typing, requests, mcp.server.fastmcp
+
+Functions (9):
+  • health() -> dict
+  • list_customers(search, limit) -> dict
+  • get_customer(customer_id) -> dict
+  • list_suppliers(search, limit) -> dict
+  • list_products(search, limit) -> dict
+  • get_product(product_id) -> dict
+  • list_sales_orders(customer_id, status, limit) -> dict
+  • get_sales_order(order_id) -> dict
+  • list_supplier_orders(supplier_id, limit) -> dict
+

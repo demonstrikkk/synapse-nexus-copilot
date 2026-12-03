@@ -26,7 +26,7 @@ from .control_db import (
     sha256_json,
     utc_now,
 )
-from .intelligence import compute_risk_score, make_evidence_record
+from .legacy_intelligence import compute_risk_score, make_evidence_record
 from .llm_client import (
     ALLOWED_INTENTS,
     ALLOWED_TOOLS,
@@ -306,7 +306,11 @@ def _create_approval_and_execution(
 
     conn = get_conn()
     conn.execute(
-        "INSERT INTO approvals VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO approvals "
+        "(approval_id, execution_id, investigation_id, workflow_name, requested_by, approved_by, approver_role, "
+        "summary, planned_actions_json, action_hash, approval_signature, data_version, idempotency_key, status, "
+        "expires_at, created_at, decided_at, canonical_json) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             approval_id,
             execution_id,
@@ -325,6 +329,7 @@ def _create_approval_and_execution(
             expires_at,
             created_at,
             None,
+            "{}",
         ),
     )
     conn.execute(

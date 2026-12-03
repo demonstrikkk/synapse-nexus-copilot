@@ -33,3 +33,7 @@ Thumbs.db
 
 # Transient test output
 /pytest_output.txt
+
+# Forged council capabilities are generated, live-validated and human-approved
+# at runtime; they are not source. The forge recreates them on demand.
+/integrations/forged/*.py

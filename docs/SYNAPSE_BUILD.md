@@ -1,157 +1,187 @@
 # Synapse CLI Build Provenance
 
-Every MCP server in this repository is produced by the **real Synapse CLI**
-(`@2ndbrainlabs-ai/synapse-cli`), not hand-written. This document records exactly
-how to reproduce the build, how the generated files are wired into the control
-plane, and how to demonstrate a live re-discovery.
+Every MCP server used by the product is built by the **real Synapse CLI**
+(`@2ndbrainlabs-ai/synapse-cli`, version `0.1.9`). Nothing in the product path is
+a hand-written MCP server.
 
-- CLI version used: `0.1.9`
-- Inference: local one-shot build on Groq (`openai/gpt-oss-120b`)
-- Legacy services: **zero** MCP code. They are plain FastAPI apps.
+- CLI version: `0.1.9`
+- Mode: **auto** (`--auto --all-endpoints --discover`)
+- Transport: **hosted** — the servers live in the Synapse account and are reached
+  through `@2ndbrainlabs-ai/synapse-mcp` with the Synapse API key
+- Build inference: Groq `openai/gpt-oss-120b` (the CLI provider is set globally
+  with `synapse model set groq --model openai/gpt-oss-120b --save-key … --global`)
+- Recorded hosted servers:
 
----
+| Integration | Server id | Tools | Build |
+|---|---|---|---|
+| Dolibarr | `53aaa321-a0e7-441d-a648-eb23c1b8bb11` | 9 | `BLD-27B6BF18BB` |
+| Gitea | `6d230682-de3d-40b6-8c88-c2c5586af779` | 5 | `BLD-D2BE9E6C2D` |
 
-## 1. Install
-
-```bash
-npm install -g @2ndbrainlabs-ai/synapse-cli
-synapse --version
-```
-
-Local builds need a provider key. Export one before building:
-
-```bash
-export GROQ_API_KEY=...          # or ANTHROPIC_API_KEY / OPENAI_API_KEY
-```
+`synapse info` reports the real account quota: **4 / 10 MCP servers used**,
+**412 lines indexed**.
 
 ---
 
-## 2. Build the Auto-mode servers (Track 1 & 3)
+## 1. Why there are adapters
 
-Auto mode exposes each HTTP endpoint as an MCP tool through a passthrough runner.
+Dolibarr is a PHP application and Gitea is a Go application. The Synapse CLI
+scans Python/FastAPI source, so neither can be scanned directly.
 
-```bash
-# Orders ERP — 12 endpoints -> 12 tools
-cd services/orders_erp
-synapse build --local --provider groq --model openai/gpt-oss-120b \
-  --auto --all-endpoints --base-url http://127.0.0.1:8101 \
-  --server-name nexus-orders-erp --max-time 10
+The integration surface is therefore a thin, typed, **strictly read-only**
+FastAPI facade over each vendor's official REST API:
 
-# Support Desk — 9 endpoints -> 9 tools
-cd ../support_desk
-synapse build --local --provider groq --model openai/gpt-oss-120b \
-  --auto --all-endpoints --base-url http://127.0.0.1:8102 \
-  --server-name pulse-support-desk --max-time 10
+| Adapter | File | Port | Upstream |
+|---|---|---|---|
+| Dolibarr | `integrations/dolibarr/main.py` | 8121 | Dolibarr REST (`/api/index.php/...`) |
+| Gitea | `integrations/gitea/main.py` | 8122 | Gitea REST (`/api/v1/...`) |
+
+The adapters contain no business logic, no caching, and no writes. Every call
+reaches the vendor API with the read credential. Writes never go through an
+adapter: they go through the governed execution engine with the dedicated write
+credential.
+
+## 2. Build the hosted servers
+
+Start the adapters first (they must answer `/openapi.json`):
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn integrations.dolibarr.main:app --port 8121
+.\.venv\Scripts\python.exe -m uvicorn integrations.gitea.main:app   --port 8122
+```
+
+Build each surface with the Synapse API key:
+
+```powershell
+cd integrations\dolibarr
+synapse build --auto --all-endpoints --discover `
+  --base-url http://127.0.0.1:8121 --server-name nexus-dolibarr
+
+cd ..\gitea
+synapse build --auto --all-endpoints --discover `
+  --base-url http://127.0.0.1:8122 --server-name nexus-gitea
+```
+
+The CLI uploads the surface to the Synapse service and prints a server id and a
+session id. Nexus records both in `synapse_builds.metadata_json`
+(`transport="hosted"`, `server_id=…`) and records every discovered tool with its
+JSON Schema in `generated_tools` (`server_path="synapse://<id>"`).
+
+The console can do the same thing without a terminal: **Integrations → Build on
+Synapse**. It calls `POST /api/nexus/integrations/{id}/discover` with
+`local=false`, which runs the same CLI command and records the result.
+
+### Verify a hosted server directly
+
+```powershell
+npx -y @2ndbrainlabs-ai/synapse-mcp
+```
+
+The bridge speaks MCP over stdio and reads the Synapse API key from the stored
+CLI configuration. A `list_tools` call against the Dolibarr server returned the
+nine tools below; `list_customers` returned the real Apex/Northwind rows.
+
+## 3. Tools exposed by the hosted servers
+
+```
+dolibarr  health                 -
+          list_customers         limit, search
+          get_customer           customer_id
+          list_products          limit, search
+          get_product            product_id
+          list_sales_orders      limit, status, customer
+          get_sales_order        order_id
+          list_suppliers         limit, search
+          list_supplier_orders   supplier_id, limit
+gitea     health                 -
+          list_issues            state, label, limit
+          get_issue              number
+          list_comments          number
+          list_labels            -
+```
+
+The generated schema types path parameters as strings. The capability registry
+coerces arguments to the declared type at the MCP boundary, so an integer
+`order_id` is sent as `"1"` and the hosted tool accepts it.
+
+## 4. Local fallback
+
+If the Synapse service is unreachable, `SYNAPSE_MCP_TRANSPORT=auto` falls back to
+the locally generated server. Build it with:
+
+```powershell
+cd integrations\dolibarr
+synapse build --local --provider groq --model openai/gpt-oss-120b `
+  --auto --all-endpoints --discover --base-url http://127.0.0.1:8121 `
+  --server-name nexus-dolibarr
 ```
 
 Outputs:
 
 | File | Tools |
 |---|---|
-| `services/orders_erp/synapse_auto_server.py` | 12 |
-| `services/support_desk/synapse_auto_server.py` | 9 |
+| `integrations/dolibarr/synapse_auto_server.py` | 9 |
+| `integrations/gitea/synapse_auto_server.py` | 5 |
 
-Each generated server reads `ENDPOINT_BASE_URL`. `agent_orchestrator/mcp_hub.py`
-injects the correct value at process start, so the same file works in tests,
-local runs, and containers.
+Each generated server reads `ENDPOINT_BASE_URL`; the control plane injects it
+when it starts the server, so the same file works in tests, locally, and in a
+container.
 
-**Post-generation edits** (allowed by Synapse: *"Edit freely — you own this file"*):
+### Post-generation patch (required for local servers)
 
-- f-strings were made Python 3.11-safe (`BASE_URL` constant instead of nested quotes).
-- A few tool names were aligned with the control plane's canonical vocabulary,
-  e.g. `get_customer` → `get_customer_profile`, `get_ticket` → `get_ticket_details`.
-- `list_orders` / `list_support_tickets` accept optional filters so the agent can
-  scope calls to one shipment.
+Synapse 0.1.9's auto generator keeps only **path** parameters and drops the
+adapter's **query** parameters. A tool like `list_sales_orders` would be
+generated without `customer`, `status`, or `limit`, which makes it useless for a
+scoped investigation.
 
-No endpoint or business logic was altered.
-
----
-
-## 3. Build the Custom-mode composed tool (Track 2)
-
-Custom mode composes small internal functions into **one** high-level tool instead
-of exposing a dozen granular ones. The candidate functions live in
-`synapse_custom/workflow_lib.py`.
-
-```bash
-cd synapse_custom
-synapse build --local --provider groq --model openai/gpt-oss-120b \
-  --custom --query "Compose ONE read-only high-level tool that resolves a delayed shipment: fetch the shipment and its orders, fetch linked support tickets and SLA policies, then return a consolidated dry-run SLA mitigation plan with per-order credit exposure. No mutations." \
-  --max-time 12
-```
-
-Output: `synapse_custom/resolve_delayed_shipment_sla_plan_server.py`
-(tool: `resolve_delayed_shipment_sla_plan`).
-
-That single read-only tool is what the copilot calls during SLA analysis, and it
-is the basis of the Track 2 "one composed call vs many granular calls" benchmark.
-
----
-
-## 4. Live discovery demo (`synapse build --discover`)
-
-`--discover` forces Synapse to rescan source instead of reusing the last build's
-endpoint cache. `scripts/demo_discover.ps1` demonstrates the full Track 3 story
-without touching the repository:
-
-1. copies `services/orders_erp` to a temp directory,
-2. runs a baseline `synapse build` (12 tools),
-3. appends a brand-new `/carrier-performance` route,
-4. runs `synapse build --discover`,
-5. prints the regenerated tool list and asserts the new endpoint became a tool.
+Synapse states that the generated file is yours to edit. The patch is applied
+deterministically from the live OpenAPI schema:
 
 ```powershell
-$env:GROQ_API_KEY = "gsk_..."
-powershell -ExecutionPolicy Bypass -File scripts/demo_discover.ps1 `
-  -Provider groq -Model "openai/gpt-oss-120b"
+.\.venv\Scripts\python.exe scripts\patch_synapse_servers.py `
+  integrations\dolibarr\synapse_auto_server.py http://127.0.0.1:8121
+.\.venv\Scripts\python.exe scripts\patch_synapse_servers.py `
+  integrations\gitea\synapse_auto_server.py http://127.0.0.1:8122
 ```
 
-Verified output: baseline **12 tools** → discovered **13 tools**, with
-`carrier_performance` added. This is the "zero-rewrite live update" story: add an
-endpoint to a legacy service, re-discover, and the agent gains a new capability
-with no orchestration code change.
+The script does not invent endpoints or tools. It re-adds the declared query
+parameters to the existing signatures, forwards them as `params=`, and fixes
+f-string quoting that the generator emits for Python 3.12+.
 
-> Note: when a previously generated Auto server already exists in the folder,
-> the local build writes the refreshed server as a sibling (`*_2.py`) rather than
-> overwriting a user-editable file. Point your MCP client at the newest file, or
-> keep one generated server per service folder as this repository does.
+## 5. Refresh the recorded tool contracts
 
----
+`synapse build` records the tools it discovered. After patching a local server,
+re-read the contracts:
 
-## 5. Generated artefacts committed to the repo
-
-```
-services/orders_erp/.synapse/discover/*.jsonl     # real Synapse session ledger
-services/support_desk/.synapse/discover/*.jsonl
-synapse_custom/.synapse/discover/*.jsonl
-services/*/synapse_auto_server.py                 # Auto-mode servers
-synapse_custom/resolve_delayed_shipment_sla_plan_server.py  # Custom-mode tool
-services/*/.env.example                           # ENDPOINT_BASE_URL templates
+```powershell
+.\.venv\Scripts\python.exe scripts\sync_generated_tools.py
 ```
 
-Session ledgers contain the `session_open` / `file_scanned` / `session_done`
-records emitted by the CLI, which is why the build is auditable.
-
----
+This starts each latest `SUCCEEDED` local server over stdio, calls `list_tools`,
+and rewrites the recorded rows for that build. It builds nothing and edits no
+files.
 
 ## 6. Runtime wiring
 
-`agent_orchestrator/mcp_hub.py`:
+`agent_orchestrator/orchestration/capabilities.py` defines the canonical
+capability registry (the only path to an external system). `Runtime` resolves an
+`MCPServerSpec` per integration:
 
-```python
-SERVER_SCRIPTS = {
-    "orders-auto":     services/orders_erp/synapse_auto_server.py,
-    "support-auto":    services/support_desk/synapse_auto_server.py,
-    "custom-sla-plan": synapse_custom/resolve_delayed_shipment_sla_plan_server.py,
-    "smart-workflows": synapse_mcp/smart_workflow_server.py,   # approval-gated mutations
-}
-```
+- **hosted** — `transport="hosted"`, `server_id` from the latest build or
+  `SYNAPSE_DOLIBARR_SERVER_ID` / `SYNAPSE_GITEA_SERVER_ID`;
+- **local** — `transport="local"`, the generated server file.
 
-`smart-workflows` is the only server that can mutate. It is invoked exclusively
-after HMAC-SHA256 signature verification, a verified-manager JWT, and expiry /
-replay checks. The Synapse-generated Auto and Custom servers are read-only by
-construction.
+The MCP hub owns one long-lived stdio session per server with a single owner
+task, so concurrent investigations share the bridge safely and shutdown is
+deterministic.
 
-> Note: `/api/integrations/discover` inside the UI is a separate **governance
-> registry** that lists FastAPI routes for approval. It does not generate MCP
-> code. Code generation is done exclusively by the Synapse CLI commands above.
+A failing MCP call raises `CapabilityError` and records `UNAVAILABLE` evidence;
+there is no silent fallback to the direct adapter inside the chosen transport.
+
+`scripts/verify_end_to_end.py` asserts that investigation evidence carries
+`provenance=synapse_hosted_mcp` when the hosted transport is configured.
+
+## 7. Rejected artefact
+
+An earlier custom-mode build (`archive/legacy_vendors/…/generated_rejected/`) was
+rejected: it composed an invented high-level tool instead of exposing the real
+surface, and it could not be verified. The product uses the auto track only.

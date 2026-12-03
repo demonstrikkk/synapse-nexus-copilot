@@ -1,252 +1,635 @@
-import React from 'react';
-import { Activity, Copy, GitBranch, Zap } from 'lucide-react';
-import type { BenchmarkResponse, CircuitBreakerStat, WireTraceEvent } from '../types';
+import { useState } from 'react';
+import { api } from '../api';
+import type { Customer360, ExceptionItem, IntegrationsResponse, Integration, Observability } from '../types';
+import { Icon } from './icons';
+import { Badge, EmptyState, JsonBlock, KeyValue, Panel, SectionLabel, StatusPill, statusTone } from './ui';
 
-export const IntegrationsView: React.FC<{
-  integrationsData: Record<string, any> | null;
-  onDiscover: () => void;
-  onApproveRoute: (routeId: string) => void;
-}> = ({ integrationsData, onDiscover, onApproveRoute }) => {
-  const integrations: any[] = integrationsData?.integrations || [];
-  const routes: any[] = integrationsData?.candidate_routes || [];
-  const audits: any[] = integrationsData?.audit_events || [];
-
+function ErrorBar({ message }: { message: string }) {
   return (
-    <div className="p-5 max-w-[1400px] w-full mx-auto space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-base font-semibold text-zinc-100">Integration Registry &amp; Controlled Route Discovery</h1>
-          <p className="text-xs text-zinc-500">
-            AST route discovery registers candidate endpoints as PENDING_APPROVAL without mutating source files.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={onDiscover}
-          className="min-h-[40px] px-3 py-1.5 rounded bg-zinc-100 hover:bg-white text-zinc-950 text-xs font-medium inline-flex items-center gap-1.5"
-        >
-          <GitBranch className="w-3.5 h-3.5" />
-          <span>Scan AST &amp; Update Registry</span>
-        </button>
-      </div>
-
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-        {integrations.map((item) => (
-          <div key={item.integration_id} className="border border-zinc-800 rounded bg-[#0c0c0e] p-4 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="font-mono text-xs font-semibold text-zinc-100">{item.integration_id}</span>
-              <span className="px-2 py-0.5 rounded bg-emerald-950/50 border border-emerald-900/70 text-emerald-400 font-mono text-[10px]">
-                {item.status}
-              </span>
-            </div>
-            <div className="text-xs text-zinc-300">{item.display_name}</div>
-            <div className="text-[11px] font-mono text-zinc-500">
-              v{item.version} · {item.transport}
-            </div>
-          </div>
-        ))}
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="border border-zinc-800 rounded bg-[#0c0c0e] p-4 space-y-2">
-          <div className="text-xs font-semibold text-zinc-200">Candidate Route Registry ({routes.length})</div>
-          <div className="divide-y divide-zinc-800 max-h-80 overflow-y-auto">
-            {routes.map((r) => (
-              <div key={r.route_id} className="py-2 flex items-center justify-between gap-2 text-xs">
-                <div className="min-w-0">
-                  <span className="font-mono text-zinc-200">
-                    {r.method} {r.path}
-                  </span>
-                  <div className="text-[11px] font-mono text-zinc-500">{r.service}</div>
-                </div>
-                {r.status === 'PENDING_APPROVAL' ? (
-                  <button
-                    type="button"
-                    onClick={() => onApproveRoute(r.route_id)}
-                    className="px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] shrink-0"
-                  >
-                    Approve
-                  </button>
-                ) : (
-                  <span className="font-mono text-[11px] text-emerald-400 shrink-0">{r.status}</span>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="border border-zinc-800 rounded bg-[#0c0c0e] p-4 space-y-2">
-          <div className="text-xs font-semibold text-zinc-200">Append-Only Audit Log</div>
-          <div className="divide-y divide-zinc-800 max-h-80 overflow-y-auto">
-            {audits.map((a) => (
-              <div key={a.audit_id} className="py-2 text-xs font-mono space-y-0.5">
-                <div className="flex justify-between text-zinc-300">
-                  <span>
-                    {a.action} ({a.actor_role})
-                  </span>
-                  <span className="text-zinc-500">{a.outcome}</span>
-                </div>
-                <div className="text-[11px] text-zinc-500 truncate">{a.resource} · {a.timestamp}</div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
+    <div
+      role="alert"
+      className="flex items-start gap-2 rounded-sm border border-oxblood-500/35 bg-oxblood-500/[0.08] px-3 py-2 text-[11px] leading-relaxed text-oxblood-300"
+    >
+      <Icon name="alert" size={12} className="mt-[2px] shrink-0" />
+      <span className="break-words">{message}</span>
     </div>
   );
-};
+}
 
-export const BenchmarkView: React.FC<{
-  benchmark: BenchmarkResponse | null;
-  running: boolean;
-  onRun: () => void;
-}> = ({ benchmark, running, onRun }) => {
-  const maxMs = benchmark
-    ? Math.max(benchmark.composed_workflow.median_ms, benchmark.granular_tools.median_ms, benchmark.deterministic_baseline.median_ms, 1)
-    : 1;
+export function IntegrationsView({ data, onRefresh }: { data: IntegrationsResponse | null; onRefresh: () => void }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [output, setOutput] = useState<Record<string, unknown> | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const callHealth = async (integration: Integration) => {
+    setBusy(`health:${integration.integration_id}`);
+    setError(null);
+    try {
+      setOutput(await api.callMcpTool(integration.integration_id, 'health', {}));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const refresh = async (integration: Integration) => {
+    setBusy(`refresh:${integration.integration_id}`);
+    setError(null);
+    try {
+      setOutput(await api.refreshMcp(integration.integration_id));
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const rebuild = async (integration: Integration, local: boolean) => {
+    const prompt = local
+      ? `Run a local Synapse build for ${integration.display_name}? This calls the real CLI and writes a server file on this machine.`
+      : `Upload ${integration.display_name} to the Synapse service and build a hosted MCP server? This uses one MCP server slot on your Synapse account and can take a few minutes.`;
+    if (!window.confirm(prompt)) {
+      return;
+    }
+    setBusy(`build:${integration.integration_id}:${local ? 'local' : 'hosted'}`);
+    setError(null);
+    try {
+      const result = await api.discover(integration.integration_id, {
+        local,
+        mode: 'auto',
+        discover: true,
+        base_url: integration.adapter_url,
+      });
+      setOutput(result);
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (!data) return <EmptyState title="Loading integrations…" />;
 
   return (
-    <div className="p-5 max-w-[1200px] w-full mx-auto space-y-5">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-base font-semibold text-zinc-100">Track 2: 3-Way Architectural Benchmark</h1>
-          <p className="text-xs text-zinc-500">
-            Compares Composed Workflow vs. Granular Tools vs. Deterministic HTTP Baseline across N=3 runs on SHP-9042.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={onRun}
-          disabled={running}
-          className="min-h-[40px] px-4 py-1.5 rounded bg-zinc-100 hover:bg-white text-zinc-950 text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
-        >
-          <Zap className="w-3.5 h-3.5" />
-          <span>{running ? 'Running...' : 'Run 3-Way Benchmark'}</span>
-        </button>
-      </div>
+    <div className="space-y-3">
+      {error && <ErrorBar message={error} />}
 
-      {benchmark && (
-        <div className="border border-zinc-800 rounded bg-[#0c0c0e] p-5 space-y-4">
-          {[
-            {
-              label: 'A. Composed Workflow (1 Smart MCP Tool + Approval Gate)',
-              calls: `${benchmark.composed_workflow.tool_calls} MCP call`,
-              ms: benchmark.composed_workflow.median_ms,
-              p95: benchmark.composed_workflow.p95_ms,
-              color: 'bg-amber-500',
-            },
-            {
-              label: 'B. Granular Agent (Many Auto-Mode MCP Tools)',
-              calls: `${benchmark.granular_tools.tool_calls} MCP calls`,
-              ms: benchmark.granular_tools.median_ms,
-              p95: benchmark.granular_tools.p95_ms,
-              color: 'bg-zinc-500',
-            },
-            {
-              label: 'C. Deterministic HTTP Baseline (No MCP Overhead)',
-              calls: `${benchmark.deterministic_baseline.http_calls} HTTP calls`,
-              ms: benchmark.deterministic_baseline.median_ms,
-              p95: benchmark.deterministic_baseline.p95_ms,
-              color: 'bg-emerald-500',
-            },
-          ].map((row) => (
-            <div key={row.label} className="space-y-1.5">
-              <div className="flex justify-between text-xs">
-                <span className="text-zinc-200 font-medium">{row.label}</span>
-                <span className="font-mono text-zinc-400">
-                  {row.calls} · median {row.ms} ms (p95 {row.p95} ms)
+      <Panel
+        title="Synapse"
+        subtitle="Hosted MCP servers built by the Synapse CLI and served through the official @2ndbrainlabs-ai/synapse-mcp bridge. Quota is read from the account."
+        actions={
+          <Badge tone={data.synapse.available ? 'good' : 'bad'}>
+            {data.synapse.available ? 'available' : 'not found'}
+          </Badge>
+        }
+      >
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          <KeyValue label="Executable" mono>
+            {data.synapse.executable || '—'}
+          </KeyValue>
+          <KeyValue label="MCP transport">
+            <Badge tone={data.synapse.mcp?.transport_mode === 'hosted' ? 'good' : 'neutral'}>
+              {data.synapse.mcp?.transport_mode ?? 'auto'}
+            </Badge>
+          </KeyValue>
+          <KeyValue label="API key">
+            <Badge tone={data.synapse.mcp?.hosted_ready ? 'good' : 'warn'}>
+              {data.synapse.mcp?.hosted_ready ? 'present' : 'missing'}
+            </Badge>
+          </KeyValue>
+          <KeyValue label="MCP servers used" mono>
+            {data.synapse.quota?.mcp_servers_used !== undefined
+              ? `${data.synapse.quota.mcp_servers_used} / ${data.synapse.quota.mcp_servers_limit}`
+              : '—'}
+          </KeyValue>
+        </div>
+        <div className="mt-2.5 grid gap-2 sm:grid-cols-2">
+          <KeyValue label="Lines indexed" mono>
+            {data.synapse.quota?.lines_indexed !== undefined
+              ? `${data.synapse.quota.lines_indexed} / ${data.synapse.quota.lines_limit}`
+              : '—'}
+          </KeyValue>
+          <KeyValue label="Diagnostics" mono>
+            {JSON.stringify(data.synapse.diagnostics)}
+          </KeyValue>
+        </div>
+      </Panel>
+
+      {data.integrations.map((integration) => (
+        <Panel
+          key={integration.integration_id}
+          title={integration.display_name}
+          subtitle={<span className="font-mono">{integration.adapter_url}</span>}
+          actions={<StatusPill status={integration.health.status} />}
+        >
+          <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+            <KeyValue label="Read credentials">
+              <Badge tone={integration.read_configured ? 'good' : 'bad'}>
+                {integration.read_configured ? 'configured' : 'missing'}
+              </Badge>
+            </KeyValue>
+            <KeyValue label="Write credentials">
+              <Badge tone={integration.write_configured ? 'good' : 'bad'}>
+                {integration.write_configured ? 'configured' : 'missing'}
+              </Badge>
+            </KeyValue>
+            <KeyValue label="Latest build">
+              <Badge tone={statusTone(integration.latest_build?.status)}>
+                {integration.latest_build?.status ?? 'none'}
+              </Badge>
+            </KeyValue>
+            <KeyValue label="Generated tools">{integration.latest_build?.tool_count ?? 0}</KeyValue>
+          </div>
+
+          {integration.latest_build && (
+            <div className="mt-2.5 grid gap-2.5 rounded-sm border border-bone-100/[0.08] bg-ink-950/50 p-2.5 sm:grid-cols-2 lg:grid-cols-4">
+              <KeyValue label="Build" mono>
+                {integration.latest_build.build_id}
+              </KeyValue>
+              <KeyValue label="Transport">
+                <Badge tone={integration.latest_build.transport === 'hosted' ? 'good' : 'neutral'}>
+                  {integration.latest_build.transport ?? 'local'}
+                </Badge>
+              </KeyValue>
+              <KeyValue label="Mode / provider" mono>
+                {integration.latest_build.mode} · {integration.latest_build.provider}
+              </KeyValue>
+              <KeyValue label="Model" mono>
+                {integration.latest_build.model || '—'}
+              </KeyValue>
+              <KeyValue label="CLI version" mono>
+                {integration.latest_build.cli_version}
+              </KeyValue>
+              <div className="sm:col-span-2 lg:col-span-3">
+                <KeyValue label="Serving server" mono>
+                  {integration.mcp?.server || integration.latest_build.generated_path || '—'}
+                </KeyValue>
+              </div>
+              {integration.latest_build.server_id && (
+                <div className="sm:col-span-2 lg:col-span-4">
+                  <KeyValue label="Synapse server id" mono>
+                    {integration.latest_build.server_id}
+                  </KeyValue>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="mt-2.5 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => callHealth(integration)}
+              disabled={busy !== null}
+              className="btn btn-sm"
+            >
+              {busy === `health:${integration.integration_id}` ? 'Calling…' : 'Call MCP health tool'}
+            </button>
+            <button
+              type="button"
+              onClick={() => refresh(integration)}
+              disabled={busy !== null || !integration.latest_build}
+              className="btn btn-sm"
+            >
+              {busy === `refresh:${integration.integration_id}` ? 'Refreshing…' : 'Refresh tool list'}
+            </button>
+            <button
+              type="button"
+              onClick={() => rebuild(integration, false)}
+              disabled={busy !== null || !data.synapse.available || !data.synapse.mcp?.hosted_ready}
+              className="btn btn-primary btn-sm"
+            >
+              {busy === `build:${integration.integration_id}:hosted` ? 'Uploading…' : 'Build on Synapse'}
+            </button>
+            <button
+              type="button"
+              onClick={() => rebuild(integration, true)}
+              disabled={busy !== null || !data.synapse.available}
+              className="btn btn-sm"
+            >
+              {busy === `build:${integration.integration_id}:local` ? 'Building…' : 'Build locally'}
+            </button>
+          </div>
+
+          <div className="mt-3">
+            <SectionLabel>generated tools</SectionLabel>
+            {integration.tools.length === 0 ? (
+              <div className="mt-1.5">
+                <EmptyState title="No generated tools recorded." hint="Run a local build, then refresh the tool list." />
+              </div>
+            ) : (
+              <div className="mt-1.5 overflow-x-auto rounded-sm border border-bone-100/10">
+                <table className="w-full min-w-[620px] text-left text-[11px]">
+                  <thead className="border-b border-bone-100/10">
+                    <tr className="label">
+                      <th className="px-2 py-1.5 font-medium">Tool</th>
+                      <th className="px-2 py-1.5 font-medium">Description</th>
+                      <th className="px-2 py-1.5 font-medium">Parameters</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {integration.tools.map((tool) => (
+                      <tr key={tool.name} className="border-b border-bone-100/[0.06] align-top last:border-b-0">
+                        <td className="px-2 py-1.5 font-mono text-bone-200">{tool.name}</td>
+                        <td className="px-2 py-1.5 text-bone-500">{tool.description}</td>
+                        <td className="px-2 py-1.5 font-mono text-[10px] text-bone-500">
+                          {Object.keys((tool.input_schema?.properties as Record<string, unknown>) || {}).join(', ') || '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </Panel>
+      ))}
+
+      {output && (
+        <Panel title="Last MCP result" actions={<Badge tone="neutral">raw</Badge>}>
+          <JsonBlock value={output} />
+        </Panel>
+      )}
+
+      <Panel
+        title="Build history"
+        subtitle="Recorded by the control plane when the CLI actually ran. Failed builds stay in the record."
+        flush
+      >
+        {data.builds.length === 0 ? (
+          <div className="p-4">
+            <EmptyState title="No builds recorded." />
+          </div>
+        ) : (
+          <div>
+            {data.builds.map((build) => (
+              <div
+                key={build.build_id}
+                className="flex flex-wrap items-center gap-2 border-t border-bone-100/[0.06] px-4 py-2 text-[11px] first:border-t-0"
+              >
+                <StatusPill status={build.status} />
+                <span className="font-mono text-bone-300">{build.build_id}</span>
+                <span className="text-bone-500">{build.integration_id}</span>
+                <span className="font-mono text-[10px] text-bone-500">
+                  {build.mode}/{build.provider}
+                </span>
+                <span className="ml-auto font-mono text-[10px] text-bone-500">
+                  {build.tool_count} tools · exit {build.exit_code}
                 </span>
               </div>
-              <div className="h-2.5 bg-zinc-900 rounded overflow-hidden">
-                <div className={`h-full ${row.color}`} style={{ width: `${Math.max(3, (row.ms / maxMs) * 100)}%` }} />
-              </div>
-            </div>
-          ))}
-          <div className="grid grid-cols-3 gap-3 pt-2 text-center">
-            <div className="p-3 rounded border border-zinc-800 bg-[#09090b]">
-              <div className="text-[11px] text-zinc-500">Call Reduction</div>
-              <div className="text-base font-semibold font-mono text-amber-400">{benchmark.call_reduction_pct}%</div>
-            </div>
-            <div className="p-3 rounded border border-zinc-800 bg-[#09090b]">
-              <div className="text-[11px] text-zinc-500">Speedup vs Granular</div>
-              <div className="text-base font-semibold font-mono text-emerald-400">{benchmark.speedup_vs_granular}x</div>
-            </div>
-            <div className="p-3 rounded border border-zinc-800 bg-[#09090b]">
-              <div className="text-[11px] text-zinc-500">Sample Size</div>
-              <div className="text-base font-semibold font-mono text-zinc-200">N = {benchmark.sample_size}</div>
-            </div>
+            ))}
           </div>
+        )}
+      </Panel>
+    </div>
+  );
+}
+
+export function ObservabilityView({ data }: { data: Observability | null }) {
+  if (!data) return <EmptyState title="Loading observability data…" />;
+  return (
+    <div className="space-y-3">
+      <Panel title="Model invocations" subtitle="What the model was asked, and whether its output was accepted." flush>
+        {data.model_invocations.length === 0 ? (
+          <div className="p-4">
+            <EmptyState title="No model invocations recorded." />
+          </div>
+        ) : (
+          <div>
+            {data.model_invocations.map((row, index) => (
+              <div key={index} className="border-t border-bone-100/[0.06] px-4 py-2 first:border-t-0">
+                <div className="flex flex-wrap items-center gap-2 text-[10px]">
+                  <Badge tone={row.ok ? 'good' : 'bad'}>{row.ok ? 'accepted' : 'rejected'}</Badge>
+                  <span className="font-mono text-bone-300">{String(row.purpose ?? row.prompt_name ?? 'call')}</span>
+                  <span className="font-mono text-bone-500">{String(row.model ?? '')}</span>
+                  <span className="ml-auto font-mono tabular-nums text-bone-500">{String(row.latency_ms ?? '')} ms</span>
+                </div>
+                {Boolean(row.error) && <p className="mt-1 font-mono text-[10px] text-oxblood-300">{String(row.error)}</p>}
+              </div>
+            ))}
+          </div>
+        )}
+      </Panel>
+
+      <Panel title="Failed investigation steps" flush>
+        {data.failed_steps.length === 0 ? (
+          <div className="p-4">
+            <EmptyState title="No failed steps." />
+          </div>
+        ) : (
+          <div>
+            {data.failed_steps.map((row, index) => (
+              <div
+                key={index}
+                className="border-t border-bone-100/[0.06] px-4 py-2 font-mono text-[10px] text-bone-400 first:border-t-0"
+              >
+                {String(row.investigation_id)} · {String(row.capability)} · {String(row.error ?? '')}
+              </div>
+            ))}
+          </div>
+        )}
+      </Panel>
+
+      <Panel
+        title="Recent durable events"
+        subtitle="Monotonic per-investigation sequence numbers, replayable by the API."
+        flush
+      >
+        {data.events.length === 0 ? (
+          <div className="p-4">
+            <EmptyState title="No events." />
+          </div>
+        ) : (
+          <div className="max-h-72 overflow-y-auto">
+            {data.events.map((event) => (
+              <div
+                key={event.event_id}
+                className="flex items-center gap-2 border-t border-bone-100/[0.06] px-4 py-1.5 font-mono text-[10px] first:border-t-0"
+              >
+                <span className="w-8 tabular-nums text-bone-500">{event.sequence}</span>
+                <span className="w-40 shrink-0 truncate uppercase tracking-[0.06em] text-brass-400/80">{event.type}</span>
+                <span className="truncate text-bone-500">{event.investigation_id}</span>
+                <span className="ml-auto text-bone-500">{event.timestamp}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </Panel>
+
+      <Panel title="Audit log" flush>
+        {data.audit.length === 0 ? (
+          <div className="p-4">
+            <EmptyState title="No audit rows." />
+          </div>
+        ) : (
+          <div className="max-h-64 overflow-y-auto">
+            {data.audit.map((row, index) => (
+              <div
+                key={index}
+                className="flex flex-wrap items-center gap-2 border-t border-bone-100/[0.06] px-4 py-1.5 font-mono text-[10px] text-bone-400 first:border-t-0"
+              >
+                <span className="text-bone-500">{String(row.timestamp ?? '')}</span>
+                <span className="text-bone-200">{String(row.actor ?? '')}</span>
+                <span className="text-brass-400/80">{String(row.action ?? '')}</span>
+                <span className="text-bone-500">{String(row.target ?? '')}</span>
+                <span className="ml-auto">{String(row.outcome ?? '')}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </Panel>
+    </div>
+  );
+}
+
+export function CustomerView({ onInvestigate }: { onInvestigate: (query: string) => void }) {
+  const [term, setTerm] = useState('Apex');
+  const [results, setResults] = useState<Record<string, unknown>[]>([]);
+  const [selected, setSelected] = useState<Customer360 | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  const search = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const response = await api.searchCustomers(term);
+      setResults(response.customers);
+      setSelected(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const open = async (id: string) => {
+    setLoading(true);
+    setError(null);
+    try {
+      setSelected(await api.customer360(id));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      <Panel
+        title="Customer 360"
+        subtitle="Dolibarr customer, sales orders and stock joined to Gitea support issues through a verified identifier."
+      >
+        <div className="flex flex-wrap gap-2">
+          <label htmlFor="customer-search" className="sr-only">
+            Customer name, id, or email
+          </label>
+          <input
+            id="customer-search"
+            value={term}
+            onChange={(event) => setTerm(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') search();
+            }}
+            placeholder="Customer name, id, or email"
+            className="field min-w-0 flex-1"
+          />
+          <button type="button" onClick={search} disabled={loading || !term.trim()} className="btn">
+            {loading ? 'Searching…' : 'Search'}
+          </button>
         </div>
+        {error && (
+          <div className="mt-2">
+            <ErrorBar message={error} />
+          </div>
+        )}
+        {results.length > 0 && (
+          <div className="mt-2.5 overflow-hidden rounded-sm border border-bone-100/10">
+            {results.map((customer, index) => (
+              <button
+                key={index}
+                type="button"
+                onClick={() => open(String(customer.name))}
+                className="flex w-full items-center gap-2 border-t border-bone-100/[0.06] px-3 py-1.5 text-left text-[11px] transition-colors duration-150 first:border-t-0 hover:bg-bone-100/[0.04]"
+              >
+                <span className="font-mono text-bone-400">{String(customer.name ?? '')}</span>
+                <span className="text-bone-200">{String(customer.code ?? '')}</span>
+                <span className="ml-auto font-mono text-[10px] text-bone-500">{String(customer.email ?? '')}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </Panel>
+
+      {selected && (
+        <>
+          <Panel
+            title={String(selected.customer.name ?? selected.customer.code ?? 'Customer')}
+            subtitle={<span className="font-mono">{String(selected.customer.code ?? selected.customer.id ?? '')}</span>}
+            actions={
+              <button
+                type="button"
+                onClick={() =>
+                  onInvestigate(
+                    `Give me the full picture on customer ${String(
+                      selected.customer.name ?? selected.customer.code ?? ''
+                    )}.`
+                  )
+                }
+                className="btn btn-primary btn-sm"
+              >
+                Investigate
+                <Icon name="arrowRight" size={12} />
+              </button>
+            }
+          >
+            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+              <KeyValue label="Town">{String(selected.customer.town ?? '—')}</KeyValue>
+              <KeyValue label="Type">
+                {selected.customer.is_supplier ? 'Customer + supplier' : 'Customer'}
+              </KeyValue>
+              <KeyValue label="Email" mono>
+                {String(selected.customer.email ?? '—')}
+              </KeyValue>
+              <KeyValue label="Resolution method" mono>
+                {String(selected.resolution.method ?? '—')}
+              </KeyValue>
+            </div>
+            <div className="mt-2.5 flex flex-wrap gap-1.5">
+              <Badge tone="neutral">{selected.orders.length} orders</Badge>
+              <Badge tone="neutral">{selected.issues.length} issues</Badge>
+              <Badge tone={Number(selected.resolution.confidence ?? 0) >= 0.9 ? 'good' : 'warn'}>
+                link confidence {String(selected.resolution.confidence ?? '—')}
+              </Badge>
+            </div>
+          </Panel>
+
+          <Panel title="Orders" flush>
+            {selected.orders.length === 0 ? (
+              <div className="p-4">
+                <EmptyState title="No orders." />
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[620px] text-left text-[11px]">
+                  <thead className="border-b border-bone-100/10">
+                    <tr className="label">
+                      <th className="px-3 py-2 font-medium">Reference</th>
+                      <th className="px-3 py-2 font-medium">Status</th>
+                      <th className="px-3 py-2 font-medium">Delivery</th>
+                      <th className="px-3 py-2 font-medium">Total</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {selected.orders.map((order, index) => (
+                      <tr key={index} className="border-b border-bone-100/[0.06] last:border-b-0">
+                        <td className="px-3 py-1.5 font-mono text-bone-200">{String(order.ref ?? order.id ?? '')}</td>
+                        <td className="px-3 py-1.5 text-bone-400">{String(order.status ?? '')}</td>
+                        <td className="px-3 py-1.5 font-mono text-bone-500">{String(order.delivery_date ?? '')}</td>
+                        <td className="px-3 py-1.5 font-mono tabular-nums text-bone-400">
+                          {String(order.total_ht ?? '')}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Panel>
+
+          <Panel title="Support issues" flush>
+            {selected.issues.length === 0 ? (
+              <div className="p-4">
+                <EmptyState
+                  title="No linked issues."
+                  hint="No Gitea issue label matched this customer with sufficient confidence."
+                />
+              </div>
+            ) : (
+              <div>
+                {selected.issues.map((issue, index) => (
+                  <div
+                    key={index}
+                    className="flex flex-wrap items-center gap-2 border-t border-bone-100/[0.06] px-4 py-2 text-[11px] first:border-t-0"
+                  >
+                    <span className="font-mono text-bone-400">#{String(issue.number)}</span>
+                    <span className="min-w-0 flex-1 truncate text-bone-200">{String(issue.title)}</span>
+                    <StatusPill status={String(issue.state)} />
+                    <Badge tone="neutral">{String(issue.comments ?? 0)} comments</Badge>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Panel>
+
+          <Panel title="Provenance" subtitle="Where each part of this view came from.">
+            <JsonBlock value={selected.provenance} />
+          </Panel>
+        </>
       )}
     </div>
   );
-};
+}
 
-export const ObservabilityView: React.FC<{
-  circuits: CircuitBreakerStat[];
-  traces: WireTraceEvent[];
-  mcpConfig: Record<string, any> | null;
-  onNotify: (msg: string) => void;
-}> = ({ circuits, traces, mcpConfig, onNotify }) => (
-  <div className="p-5 max-w-[1400px] w-full mx-auto space-y-5">
-    <div className="border border-zinc-800 rounded bg-[#0c0c0e] p-4 space-y-3">
-      <div className="flex items-center gap-2">
-        <Activity className="w-4 h-4 text-zinc-400" />
-        <h2 className="text-sm font-semibold text-zinc-100">MCP Server Circuit Breakers (CLOSED / OPEN / HALF_OPEN)</h2>
-      </div>
-      <div className="border border-zinc-800 rounded overflow-x-auto bg-[#09090b]">
-        <table className="w-full text-left text-xs">
-          <thead className="border-b border-zinc-800 text-zinc-400 font-mono text-[11px]">
-            <tr>
-              <th className="px-3 py-2">Server</th>
-              <th className="px-3 py-2">State</th>
-              <th className="px-3 py-2 text-right">Calls</th>
-              <th className="px-3 py-2 text-right">Errors</th>
-              <th className="px-3 py-2 text-right">Avg Latency</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-zinc-800/80">
-            {circuits.map((c) => (
-              <tr key={c.server}>
-                <td className="px-3 py-2 font-mono text-zinc-200">{c.server}</td>
-                <td className="px-3 py-2 font-mono text-emerald-400">{c.state}</td>
-                <td className="px-3 py-2 text-right font-mono text-zinc-300">{c.total_calls}</td>
-                <td className="px-3 py-2 text-right font-mono text-zinc-400">{c.errors}</td>
-                <td className="px-3 py-2 text-right font-mono text-zinc-300">{c.avg_latency_ms} ms</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
-
-    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-      <div className="border border-zinc-800 rounded bg-[#0c0c0e] p-4 space-y-2">
-        <div className="text-xs font-semibold text-zinc-200">Recent JSON-RPC Wire Trace ({traces.length})</div>
-        <pre className="p-3 rounded bg-[#09090b] border border-zinc-800 text-[11px] font-mono text-zinc-300 overflow-x-auto max-h-80">
-          {JSON.stringify(traces, null, 2)}
-        </pre>
-      </div>
-      <div className="border border-zinc-800 rounded bg-[#0c0c0e] p-4 space-y-2">
-        <div className="flex items-center justify-between">
-          <div className="text-xs font-semibold text-zinc-200">MCP Client Config</div>
-          <button
-            type="button"
-            onClick={() => {
-              if (!mcpConfig) return;
-              navigator.clipboard?.writeText(JSON.stringify(mcpConfig, null, 2));
-              onNotify('Copied MCP config');
-            }}
-            className="px-2.5 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-200 inline-flex items-center gap-1"
-          >
-            <Copy className="w-3 h-3" />
-            <span>Copy</span>
-          </button>
+export function ExceptionsView({
+  items,
+  notes,
+  onInvestigate,
+}: {
+  items: ExceptionItem[];
+  notes: string[];
+  onInvestigate: (query: string) => void;
+}) {
+  return (
+    <div className="space-y-3">
+      {notes.length > 0 && (
+        <div className="panel panel-quiet px-3 py-2">
+          {notes.map((note) => (
+            <p key={note} className="font-mono text-[10px] leading-relaxed text-bone-500">
+              {note}
+            </p>
+          ))}
         </div>
-        <pre className="p-3 rounded bg-[#09090b] border border-zinc-800 text-[11px] font-mono text-zinc-300 overflow-x-auto max-h-80">
-          {mcpConfig ? JSON.stringify(mcpConfig, null, 2) : 'Loading...'}
-        </pre>
-      </div>
+      )}
+      <Panel
+        title="Exception queue"
+        subtitle="Derived live from Dolibarr stock and open sales orders and open Gitea support issues."
+        actions={<Badge tone={items.length > 0 ? 'warn' : 'neutral'}>{items.length} open</Badge>}
+        flush
+      >
+        {items.length === 0 ? (
+          <div className="p-4">
+            <EmptyState
+              title="No exceptions detected."
+              hint="Either the systems are clear or they are not configured; check the notes above."
+            />
+          </div>
+        ) : (
+          <div>
+            {items.map((item) => (
+              <div
+                key={item.exception_id}
+                className="flex flex-wrap items-center gap-2 border-t border-bone-100/[0.06] px-4 py-2 text-[11px] first:border-t-0"
+              >
+                <Badge tone={item.severity === 'HIGH' ? 'bad' : 'warn'}>{item.severity}</Badge>
+                <span className="font-mono text-[10px] uppercase tracking-[0.06em] text-bone-500">{item.kind}</span>
+                <span className="font-mono text-bone-200">{item.record}</span>
+                <span className="min-w-0 flex-1 truncate text-bone-500">{item.detail}</span>
+                <button
+                  type="button"
+                  onClick={() => onInvestigate(`Investigate ${item.source} exception ${item.record}: ${item.detail}`)}
+                  className="btn btn-sm"
+                >
+                  Investigate
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </Panel>
     </div>
-  </div>
-);
+  );
+}

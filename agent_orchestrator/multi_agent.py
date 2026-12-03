@@ -17,7 +17,7 @@ import asyncio
 import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
-from .intelligence import compute_risk_score, make_evidence_record
+from .legacy_intelligence import compute_risk_score, make_evidence_record
 from .mcp_hub import call_mcp_tool
 from .llm_client import ALLOWED_TOOLS, validate_plan, InvestigationPlan, PlanningStep
 

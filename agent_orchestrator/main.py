@@ -21,19 +21,24 @@ from .auth import (
     security_scheme,
     verify_password,
 )
+from .api.nexus_routes import router as nexus_router
+from .api.council_routes import router as council_router
 from .control_db import get_conn, init_control_db, record_audit, utc_now
 from .copilot import decide_approval, run_copilot_query, run_track2_benchmark
-from .intelligence import compute_exception_queue, simulate_delay_impact
+from .legacy_intelligence import compute_exception_queue, simulate_delay_impact
 from .automation import get_automation_status, run_automation_sweep, toggle_automation
 from .mcp_hub import get_circuit_stats, list_all_tools, mcp_manager
 from .multi_agent import run_multi_agent_coordination
+from .integrations.mcp_hub import get_hub
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
 ORDERS_URL = os.environ.get("ORDERS_API_URL", "http://127.0.0.1:8101").rstrip("/")
 SUPPORT_URL = os.environ.get("SUPPORT_API_URL", "http://127.0.0.1:8102").rstrip("/")
 
-app = FastAPI(title="Synapse Nexus Enterprise Operations Platform", version="3.1.0")
+app = FastAPI(title="Synapse Nexus Enterprise Operations Platform", version="4.0.0")
+app.include_router(nexus_router)
+app.include_router(council_router)
 
 
 @app.on_event("startup")
@@ -44,10 +49,14 @@ def startup() -> None:
 @app.on_event("shutdown")
 async def shutdown() -> None:
     await mcp_manager.shutdown_all()
+    get_hub().close_all()
 
 
 if (FRONTEND_DIST / "assets").exists():
     app.mount("/assets", StaticFiles(directory=str(FRONTEND_DIST / "assets")), name="assets")
+
+if (FRONTEND_DIST / "fonts").exists():
+    app.mount("/fonts", StaticFiles(directory=str(FRONTEND_DIST / "fonts")), name="fonts")
 
 
 class LoginRequest(BaseModel):
@@ -87,6 +96,12 @@ def serve_ui():
     if dist_index.exists():
         return FileResponse(str(dist_index))
     return HTMLResponse("<h2>Frontend not built. Run <code>cd frontend && npm install && npm run build</code></h2>", status_code=503)
+
+
+@app.get("/console", response_class=HTMLResponse)
+def serve_console():
+    """Direct navigation to the console. The client router takes over from here."""
+    return serve_ui()
 
 
 @app.post("/api/auth/login")

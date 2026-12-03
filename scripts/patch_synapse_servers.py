@@ -1,0 +1,165 @@
+"""Re-apply query-parameter passthrough to Synapse auto-generated MCP servers.
+
+Synapse 0.1.9's auto generator emits one tool per FastAPI endpoint but keeps only
+path parameters; query parameters declared in the adapter's OpenAPI schema are
+dropped. Synapse says of the generated file: "Edit freely — you own this file."
+This script applies that edit deterministically from the live OpenAPI schema so a
+regenerated server can be brought back to a usable contract in one command.
+
+It does not invent tools or endpoints: every tool, description and path comes
+from the Synapse-generated file. Only the function signature and the `params=`
+argument are added.
+
+Usage:
+    python scripts/patch_synapse_servers.py <server.py> <adapter-base-url>
+
+Example:
+    python scripts/patch_synapse_servers.py \
+        integrations/dolibarr/synapse_auto_server.py http://127.0.0.1:8121
+"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+import urllib.request
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+BLOCK_RE = re.compile(
+    r'(?P<decorator>@mcp\.tool\(name="(?P<tool>[^"]+)"[^\n]*\)\n)'
+    r'(?P<def>def (?P<fn>\w+)\((?P<sig>[^)]*)\) -> dict:\n)'
+    r'(?P<url>    url = f"\{os\.environ\[\'ENDPOINT_BASE_URL\'\]\}(?P<path>[^"]*)"\n)'
+    r'(?P<headers>    headers = \{\}\n)'
+    r'(?P<call>    resp = requests\.get\(url, headers=headers\)\n)'
+)
+
+TYPE_MAP = {"integer": "int", "number": "float", "boolean": "bool", "string": "str"}
+
+
+def _load_spec(base_url: str) -> Dict[str, Any]:
+    with urllib.request.urlopen(f"{base_url.rstrip('/')}/openapi.json", timeout=15) as resp:
+        return json.load(resp)
+
+
+def _match_path(template: str, generated: str) -> bool:
+    pattern = "^" + re.sub(r"\{[^}]+\}", r"[^/]+", template) + "$"
+    return re.match(pattern, generated) is not None
+
+
+def _query_params(spec: Dict[str, Any], generated_path: str) -> List[Dict[str, Any]]:
+    for template, item in (spec.get("paths") or {}).items():
+        if not _match_path(template, generated_path):
+            continue
+        operation = item.get("get") or {}
+        return [p for p in operation.get("parameters", []) if p.get("in") == "query"]
+    return []
+
+
+def _default(param: Dict[str, Any]) -> str:
+    schema = param.get("schema") or {}
+    py = TYPE_MAP.get(schema.get("type"), "str")
+    if "default" in schema:
+        value = schema["default"]
+        if py == "str":
+            return repr(value)
+        return repr(value)
+    if py == "int":
+        return "0"
+    if py == "float":
+        return "0.0"
+    if py == "bool":
+        return "False"
+    return '""'
+
+
+def _signature(sig: str, query: List[Dict[str, Any]]) -> str:
+    existing = [part.strip() for part in sig.split(",") if part.strip()]
+    names = {part.split(":")[0].strip() for part in existing}
+    added = []
+    for param in query:
+        name = param["name"]
+        if name in names:
+            continue
+        py = TYPE_MAP.get((param.get("schema") or {}).get("type"), "str")
+        added.append(f"{name}: {py} = {_default(param)}")
+    return ", ".join(existing + added)
+
+
+def _normalise_env_quotes(text: str) -> str:
+    """Rewrite PEP 701 f-string quoting to Python 3.11-compatible single quotes.
+
+    Some Synapse 0.1.9 builds emit ``f"{os.environ["ENDPOINT_BASE_URL"]}/path"``,
+    which only parses on Python 3.12+. The runtime here is 3.11, so normalise it
+    before matching and writing.
+    """
+    return text.replace(
+        'f"{os.environ["ENDPOINT_BASE_URL"]}',
+        "f\"{os.environ['ENDPOINT_BASE_URL']}",
+    )
+
+
+def patch(server_path: Path, base_url: str) -> Dict[str, Any]:
+    spec = _load_spec(base_url)
+    raw = server_path.read_text(encoding="utf-8")
+    text = _normalise_env_quotes(raw)
+    patched_tools: List[str] = []
+    skipped: List[str] = []
+
+    def replace(match: re.Match) -> str:
+        tool = match.group("tool")
+        generated_path = match.group("path")
+        query = _query_params(spec, generated_path)
+        if not query:
+            skipped.append(tool)
+            return match.group(0)
+
+        new_sig = _signature(match.group("sig"), query)
+        param_expr = ", ".join(f'"{p["name"]}": {p["name"]}' for p in query)
+        params_line = (
+            "    params = {key: value for key, value in "
+            f"{{{param_expr}}}.items() if value not in (None, \"\")}}\n"
+        )
+        patched_tools.append(tool)
+        return (
+            match.group("decorator")
+            + f"def {match.group('fn')}({new_sig}) -> dict:\n"
+            + match.group("url")
+            + params_line
+            + match.group("headers")
+            + "    resp = requests.get(url, headers=headers, params=params)\n"
+        )
+
+    new_text = BLOCK_RE.sub(replace, text)
+    if new_text == text and text == raw:
+        return {"changed": False, "patched": [], "skipped": skipped}
+
+    header = (
+        '"""\n'
+        "MCP server generated by Synapse (local auto mode) — passthrough HTTP tools.\n\n"
+        "Generated by Synapse. Edit freely — you own this file.\n"
+        "Set ENDPOINT_BASE_URL before running.\n\n"
+        "Post-generation patch (scripts/patch_synapse_servers.py): the auto generator\n"
+        "emits path parameters only, so the adapter's OpenAPI query parameters were\n"
+        "re-applied here. Regenerate with `synapse build ...` and re-run the patch.\n"
+        '"""\n'
+    )
+    if new_text.startswith('"""'):
+        end = new_text.find('"""', 3)
+        if end != -1:
+            new_text = header + new_text[end + 3 :].lstrip("\n")
+    server_path.write_text(new_text, encoding="utf-8")
+    return {"changed": True, "patched": patched_tools, "skipped": skipped}
+
+
+def main(argv: List[str]) -> int:
+    if len(argv) != 3:
+        print(__doc__)
+        return 2
+    result = patch(Path(argv[1]), argv[2])
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

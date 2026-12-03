@@ -1,0 +1,135 @@
+{
+  "version": 1,
+  "repo_hash": "85ff7267c0d025f792d682a5fed6c51380fc23e02ba9bc9900055ba6f17e54b0",
+  "language": "python",
+  "framework": "fastapi",
+  "package_import_root": "main",
+  "captured_functions": false,
+  "files": {
+    "main.py": {
+      "sha": "e22608de109c528eea2e96573eef3d4d2ee3756fce2ce7dedd51933e3aa1fd36",
+      "endpoints": [
+        {
+          "method": "GET",
+          "path": "/health",
+          "handler_module": "main",
+          "handler_qualname": "health",
+          "description": "Report adapter health and the authenticated Zammad integration user.",
+          "payload_example": null,
+          "headers_hint": [],
+          "suggested_tool_name": "health",
+          "file_path": "main.py",
+          "start_line": 63,
+          "end_line": 70
+        },
+        {
+          "method": "GET",
+          "path": "/tickets",
+          "handler_module": "main",
+          "handler_qualname": "list_tickets",
+          "description": "List recent Zammad tickets with expanded state, priority and group names.",
+          "payload_example": null,
+          "headers_hint": [],
+          "suggested_tool_name": "list_tickets",
+          "file_path": "main.py",
+          "start_line": 74,
+          "end_line": 81
+        },
+        {
+          "method": "GET",
+          "path": "/tickets/search",
+          "handler_module": "main",
+          "handler_qualname": "search_tickets",
+          "description": "Search Zammad tickets using Zammad's search syntax.",
+          "payload_example": null,
+          "headers_hint": [],
+          "suggested_tool_name": "search_tickets",
+          "file_path": "main.py",
+          "start_line": 85,
+          "end_line": 92
+        },
+        {
+          "method": "GET",
+          "path": "/tickets/{ticket_id}",
+          "handler_module": "main",
+          "handler_qualname": "get_ticket",
+          "description": "Read one Zammad ticket by id, including its state and priority.",
+          "payload_example": null,
+          "headers_hint": [],
+          "suggested_tool_name": "get_ticket",
+          "file_path": "main.py",
+          "start_line": 96,
+          "end_line": 102
+        },
+        {
+          "method": "GET",
+          "path": "/tickets/{ticket_id}/articles",
+          "handler_module": "main",
+          "handler_qualname": "list_articles",
+          "description": "List the conversation articles attached to a Zammad ticket.",
+          "payload_example": null,
+          "headers_hint": [],
+          "suggested_tool_name": "list_articles",
+          "file_path": "main.py",
+          "start_line": 106,
+          "end_line": 112
+        },
+        {
+          "method": "GET",
+          "path": "/organizations/{organization_id}",
+          "handler_module": "main",
+          "handler_qualname": "get_organization",
+          "description": "Read one Zammad organization by id.",
+          "payload_example": null,
+          "headers_hint": [],
+          "suggested_tool_name": "get_organization",
+          "file_path": "main.py",
+          "start_line": 116,
+          "end_line": 122
+        },
+        {
+          "method": "GET",
+          "path": "/organizations",
+          "handler_module": "main",
+          "handler_qualname": "search_organizations",
+          "description": "Search Zammad organizations by name.",
+          "payload_example": null,
+          "headers_hint": [],
+          "suggested_tool_name": "search_organizations",
+          "file_path": "main.py",
+          "start_line": 126,
+          "end_line": 132
+        },
+        {
+          "method": "GET",
+          "path": "/users/{user_id}",
+          "handler_module": "main",
+          "handler_qualname": "get_user",
+          "description": "Read one Zammad user (the customer contact) by id.",
+          "payload_example": null,
+          "headers_hint": [],
+          "suggested_tool_name": "get_user",
+          "file_path": "main.py",
+          "start_line": 136,
+          "end_line": 142
+        },
+        {
+          "method": "GET",
+          "path": "/users",
+          "handler_module": "main",
+          "handler_qualname": "search_users",
+          "description": "Search Zammad users by name or email.",
+          "payload_example": null,
+          "headers_hint": [],
+          "suggested_tool_name": "search_users",
+          "file_path": "main.py",
+          "start_line": 146,
+          "end_line": 152
+        }
+      ],
+      "functions": []
+    }
+  },
+  "lines_scanned": 152,
+  "updated_at": 1796215439612
+}

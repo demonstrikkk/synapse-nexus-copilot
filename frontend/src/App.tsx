@@ -1,381 +1,418 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { api, setAuthToken } from './api';
-import { InvestigationWorkspace } from './components/InvestigationWorkspace';
-import { LandingHomeView } from './components/LandingHomeView';
-import {
-  ApprovalsCenterView,
-  Customers360View,
-  ExceptionCenterView,
-  ExecutionsView,
-  OverviewView,
-} from './components/OperationsViews';
-import { BenchmarkView, IntegrationsView, ObservabilityView } from './components/PlatformViews';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, getAuthToken, setAuthToken } from './api';
+import { ApprovalsView, ExecutionsView } from './components/GovernanceViews';
+import { HomeView } from './components/HomeView';
+import { Icon, type IconName } from './components/icons';
+import { CustomerView, ExceptionsView, IntegrationsView, ObservabilityView } from './components/PlatformViews';
+import { CouncilView } from './components/CouncilView';
+import { SignInView } from './components/SignInView';
+import { WorkbenchView } from './components/WorkbenchView';
+import { Badge, StatusPill, useMotionPreference } from './components/ui';
 import type {
-  ApprovalRecord,
-  BenchmarkResponse,
-  CircuitBreakerStat,
-  CopilotResult,
+  Approval,
+  Execution,
   ExceptionItem,
-  HealthResponse,
-  WireTraceEvent,
+  IntegrationsResponse,
+  Observability,
+  Operator,
+  StatusResponse,
 } from './types';
 
 type NavId =
-  | 'home'
-  | 'overview'
-  | 'exceptions'
-  | 'investigations'
-  | 'customers'
+  | 'workbench'
+  | 'council'
   | 'approvals'
   | 'executions'
+  | 'customers'
+  | 'exceptions'
   | 'integrations'
-  | 'benchmark'
   | 'observability';
 
-export function App() {
-  const [nav, setNav] = useState<NavId>('home');
-  const [health, setHealth] = useState<HealthResponse | null>(null);
-  const [circuits, setCircuits] = useState<CircuitBreakerStat[]>([]);
-  const [exceptions, setExceptions] = useState<ExceptionItem[]>([]);
-  const [investigations, setInvestigations] = useState<any[]>([]);
-  const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
-  const [executions, setExecutions] = useState<{ executions: any[]; events: any[] }>({ executions: [], events: [] });
-  const [snapshot, setSnapshot] = useState<Record<string, any> | null>(null);
-  const [integrationsData, setIntegrationsData] = useState<Record<string, any> | null>(null);
-  const [benchmark, setBenchmark] = useState<BenchmarkResponse | null>(null);
-  const [benchRunning, setBenchRunning] = useState(false);
-  const [mcpConfig, setMcpConfig] = useState<Record<string, any> | null>(null);
-  const [authUser, setAuthUser] = useState<{ username: string; display_name: string; role: string } | null>(null);
-  const [multiAgentRes, setMultiAgentRes] = useState<Record<string, any> | null>(null);
-  const [automationState, setAutomationState] = useState<Record<string, any> | null>(null);
+const NAV: { id: NavId; label: string; group: string; icon: IconName }[] = [
+  { id: 'workbench', label: 'Investigate', group: 'Operations', icon: 'investigate' },
+  { id: 'council', label: 'Council', group: 'Operations', icon: 'shield' },
+  { id: 'exceptions', label: 'Exception queue', group: 'Operations', icon: 'queue' },
+  { id: 'approvals', label: 'Approvals', group: 'Operations', icon: 'seal' },
+  { id: 'executions', label: 'Executions', group: 'Operations', icon: 'execution' },
+  { id: 'customers', label: 'Customer 360', group: 'Operations', icon: 'customer' },
+  { id: 'integrations', label: 'Integrations', group: 'Platform', icon: 'integrations' },
+  { id: 'observability', label: 'Observability', group: 'Platform', icon: 'observability' },
+];
 
-  const [query, setQuery] = useState(
-    'Which customers are affected by delayed shipments, and have they raised a support ticket?'
+function HealthChip({ label, status }: { label: string; status: string | undefined }) {
+  const tone =
+    status === 'CONNECTED' || status === 'AVAILABLE' || status === 'CONFIGURED'
+      ? 'text-verdigris-400'
+      : status === undefined
+        ? 'text-bone-500'
+        : 'text-oxblood-400';
+  return (
+    <span className="inline-flex items-center gap-1.5" title={`${label}: ${status ?? 'unknown'}`}>
+      <span className={`dot ${status === 'RUNNING' ? 'animate-pulse' : ''}`} style={{ color: 'currentColor' }} />
+      <span className="font-mono text-[10px] uppercase tracking-[0.1em] text-bone-500">{label}</span>
+      <span className={`font-mono text-[10px] uppercase tracking-[0.06em] ${tone}`}>
+        {status ?? 'UNKNOWN'}
+      </span>
+    </span>
   );
-  const [running, setRunning] = useState(false);
-  const [streamStatus, setStreamStatus] = useState<string | null>(null);
-  const [liveTraces, setLiveTraces] = useState<WireTraceEvent[]>([]);
-  const [result, setResult] = useState<CopilotResult | null>(null);
-  const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
-  const closeStreamRef = useRef<(() => void) | null>(null);
+}
 
-  const notify = (msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast(null), 2600);
-  };
+function NavList({
+  nav,
+  setNav,
+  pending,
+  exceptions,
+}: {
+  nav: NavId;
+  setNav: (id: NavId) => void;
+  pending: number;
+  exceptions: number;
+}) {
+  const groups = Array.from(new Set(NAV.map((item) => item.group)));
+  return (
+    <nav className="flex-1 space-y-5 overflow-y-auto px-2.5 py-4" aria-label="Console sections">
+      {groups.map((group) => (
+        <div key={group} className="space-y-0.5">
+          <div className="px-2 pb-1.5 font-mono text-[9px] uppercase tracking-[0.18em] text-bone-500">{group}</div>
+          {NAV.filter((item) => item.group === group).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setNav(item.id)}
+              aria-current={nav === item.id ? 'page' : undefined}
+              className="nav-item"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <Icon
+                  name={item.icon}
+                  size={14}
+                  className={nav === item.id ? 'shrink-0 text-brass-400' : 'shrink-0 text-bone-500'}
+                />
+                <span className="truncate">{item.label}</span>
+              </span>
+              {item.id === 'approvals' && pending > 0 && <Badge tone="warn">{pending}</Badge>}
+              {item.id === 'exceptions' && exceptions > 0 && <Badge tone="neutral">{exceptions}</Badge>}
+            </button>
+          ))}
+        </div>
+      ))}
+    </nav>
+  );
+}
 
-  const refreshCore = useCallback(async () => {
+export default function App() {
+  useMotionPreference();
+
+  const [path, setPath] = useState(() => window.location.pathname.replace(/\/+$/, '') || '/');
+  const [operator, setOperator] = useState<Operator | null>(null);
+  const [nav, setNav] = useState<NavId>('workbench');
+  const [seed, setSeed] = useState<{ text: string; nonce: number }>({ text: '', nonce: 0 });
+  const [status, setStatus] = useState<StatusResponse | null>(null);
+  const [approvals, setApprovals] = useState<Approval[]>([]);
+  const [executions, setExecutions] = useState<Execution[]>([]);
+  const [receipts, setReceipts] = useState<Record<string, unknown>[]>([]);
+  const [exceptions, setExceptions] = useState<ExceptionItem[]>([]);
+  const [exceptionNotes, setExceptionNotes] = useState<string[]>([]);
+  const [integrations, setIntegrations] = useState<IntegrationsResponse | null>(null);
+  const [observability, setObservability] = useState<Observability | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [syncedAt, setSyncedAt] = useState<string | null>(null);
+  const [mobileNav, setMobileNav] = useState(false);
+  const [booted, setBooted] = useState(false);
+  const drawerRef = useRef<HTMLDivElement | null>(null);
+
+  const navigate = useCallback((to: string) => {
+    if (window.location.pathname !== to) window.history.pushState({}, '', to);
+    setPath(to.replace(/\/+$/, '') || '/');
+    setMobileNav(false);
+    window.scrollTo({ top: 0 });
+  }, []);
+
+  useEffect(() => {
+    const onPop = () => setPath(window.location.pathname.replace(/\/+$/, '') || '/');
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  const loadCore = useCallback(async () => {
     try {
-      const [h, exc, apr, inv, autoRes] = await Promise.all([
-        api.getHealth(),
-        api.getExceptions(),
-        api.getApprovals(),
-        api.getInvestigations(),
-        api.getAutomationStatus(),
+      const [statusResponse, approvalsResponse, executionsResponse, exceptionResponse] = await Promise.all([
+        api.status(),
+        api.listApprovals(),
+        api.listExecutions(),
+        api.exceptions(),
       ]);
-      setHealth(h);
-      setCircuits(h.circuits || []);
-      setExceptions(exc.exceptions || []);
-      setApprovals(apr.approvals || []);
-      setInvestigations(inv.investigations || []);
-      setAutomationState(autoRes.automation || null);
-      setErrorBanner(null);
-    } catch (err: any) {
-      setErrorBanner(err.message);
+      setStatus(statusResponse);
+      setApprovals(approvalsResponse.approvals);
+      setExecutions(executionsResponse.executions);
+      setReceipts(executionsResponse.receipts);
+      setExceptions(exceptionResponse.exceptions);
+      setExceptionNotes(exceptionResponse.notes ?? []);
+      setSyncedAt(new Date().toLocaleTimeString([], { hour12: false }));
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
     }
   }, []);
 
-  const runStreamQuery = useCallback((qText: string) => {
-    if (closeStreamRef.current) closeStreamRef.current();
-    setNav('investigations');
-    setRunning(true);
-    setStreamStatus('Resolving cross-system evidence...');
-    setLiveTraces([]);
-    setErrorBanner(null);
-
-    closeStreamRef.current = api.streamCopilotQuery(qText, {
-      onStatus: (msg) => setStreamStatus(msg),
-      onTrace: (ev) => setLiveTraces((prev) => [...prev, ev]),
-      onResult: (res) => {
-        setResult(res);
-        setRunning(false);
-        setStreamStatus(null);
-        refreshCore();
-      },
-      onError: (err) => {
-        setErrorBanner(err);
-        setRunning(false);
-        setStreamStatus(null);
-      },
-    });
-  }, [refreshCore]);
-
-  const signInAs = async (username: string, password: string) => {
-    try {
-      const res = await api.login(username, password);
-      setAuthToken(res.access_token);
-      setAuthUser(res.user);
-      setErrorBanner(null);
-      notify(`Signed in: ${res.user.username} (${res.user.role})`);
-    } catch (err: any) {
-      setErrorBanner(err.message);
+  useEffect(() => {
+    const token = getAuthToken();
+    const stored = sessionStorage.getItem('nexus.operator');
+    if (token && stored) {
+      try {
+        setOperator(JSON.parse(stored) as Operator);
+      } catch {
+        setAuthToken(null);
+      }
     }
-  };
-
-  const handleDecideApproval = async (id: string, approve: boolean) => {
-    try {
-      const res = await api.decideApproval(id, approve);
-      notify(`Approval ${res.status}`);
-      await refreshCore();
-      setExecutions(await api.getExecutions());
-    } catch (err: any) {
-      setErrorBanner(err.message);
-    }
-  };
+    setBooted(true);
+  }, []);
 
   useEffect(() => {
-    signInAs('maya.lin', 'ops-manager-2026').then(() => {
-      refreshCore();
-      runStreamQuery(query);
-    });
-    return () => {
-      if (closeStreamRef.current) closeStreamRef.current();
+    if (!operator) return;
+    loadCore();
+  }, [operator, loadCore]);
+
+  useEffect(() => {
+    if (!operator) return;
+    if (nav === 'integrations') api.integrations().then(setIntegrations).catch((err) => setError(String(err)));
+    if (nav === 'observability') api.observability().then(setObservability).catch((err) => setError(String(err)));
+    if (nav === 'approvals' || nav === 'executions' || nav === 'exceptions') loadCore();
+  }, [nav, operator, loadCore]);
+
+  useEffect(() => {
+    if (!mobileNav) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMobileNav(false);
     };
-  }, []);
+    document.addEventListener('keydown', onKey);
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.body.style.overflow = '';
+    };
+  }, [mobileNav]);
 
-  useEffect(() => {
-    if (nav === 'customers' && !snapshot) api.getSnapshot().then(setSnapshot).catch((e) => setErrorBanner(e.message));
-    if (nav === 'executions') api.getExecutions().then(setExecutions).catch((e) => setErrorBanner(e.message));
-    if (nav === 'integrations') api.getIntegrations().then(setIntegrationsData).catch((e) => setErrorBanner(e.message));
-    if (nav === 'benchmark' && !benchmark) {
-      setBenchRunning(true);
-      api.runBenchmark('SHP-9042').then(setBenchmark).catch((e) => setErrorBanner(e.message)).finally(() => setBenchRunning(false));
+  if (path === '/') {
+    return <HomeView onEnter={() => navigate('/console')} />;
+  }
+
+  if (!operator) {
+    if (!booted) {
+      return (
+        <div className="flex min-h-screen items-center justify-center bg-ink-950">
+          <span className="label">Loading console…</span>
+        </div>
+      );
     }
-    if (nav === 'observability') {
-      api.getCircuits().then((c) => setCircuits(c.circuits)).catch(() => {});
-      if (!mcpConfig) api.getConfigExport().then(setMcpConfig).catch(() => {});
-    }
-  }, [nav]);
-
-  const ordersOk = health?.orders_erp?.status === 'healthy';
-  const supportOk = health?.support_desk?.status === 'healthy';
-  const pendingApprovals = approvals.filter((a) => a.status === 'PENDING_APPROVAL').length;
-
-  if (nav === 'home') {
     return (
-      <LandingHomeView
-        health={health}
-        exceptionsCount={exceptions.length}
-        pendingApprovals={pendingApprovals}
-        onEnterWorkbench={() => setNav('investigations')}
-        onEnterOverview={() => setNav('overview')}
+      <SignInView
+        onHome={() => navigate('/')}
+        onSignedIn={(signedIn) => {
+          sessionStorage.setItem('nexus.operator', JSON.stringify(signedIn));
+          setOperator(signedIn);
+          navigate('/console');
+        }}
       />
     );
   }
 
+  const pending = approvals.filter((approval) => approval.status === 'PENDING_APPROVAL').length;
+  const activeLabel = NAV.find((item) => item.id === nav)?.label ?? '';
+  const activeGroup = NAV.find((item) => item.id === nav)?.group ?? '';
+
+  const signOut = () => {
+    setAuthToken(null);
+    sessionStorage.removeItem('nexus.operator');
+    setOperator(null);
+    setStatus(null);
+    setApprovals([]);
+    setExecutions([]);
+    navigate('/');
+  };
+
+  const investigate = (text: string) => {
+    setSeed({ text, nonce: Date.now() });
+    setNav('workbench');
+    setMobileNav(false);
+  };
+
+  const sidebar = (
+    <div className="flex h-full flex-col bg-ink-900">
+      <div className="flex h-14 shrink-0 items-center gap-2.5 border-b border-bone-100/10 px-3.5">
+        <button
+          type="button"
+          onClick={() => navigate('/')}
+          className="group flex min-w-0 items-center gap-2.5 text-left"
+          title="Back to the site"
+        >
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-sm border border-brass-500/50 bg-brass-500/10 font-mono text-[10px] font-semibold tracking-[0.08em] text-brass-300 transition-colors duration-200 group-hover:border-brass-400 group-hover:text-brass-200">
+            SN
+          </span>
+          <span className="min-w-0 leading-none">
+            <span className="block truncate text-[12px] font-semibold tracking-[-0.01em] text-bone-50">
+              Synapse Nexus
+            </span>
+            <span className="mt-0.5 block truncate font-mono text-[9px] uppercase tracking-[0.16em] text-bone-500">
+              {status?.mode ?? 'live'} console
+            </span>
+          </span>
+        </button>
+      </div>
+
+      <NavList nav={nav} setNav={setNav} pending={pending} exceptions={exceptions.length} />
+
+      {pending > 0 && (
+        <button
+          type="button"
+          onClick={() => setNav('approvals')}
+          className="mx-2.5 mb-3 flex items-center gap-2 rounded-sm border border-brass-500/30 bg-brass-500/[0.07] px-2.5 py-2 text-left transition-colors duration-150 hover:bg-brass-500/[0.12]"
+        >
+          <span className="text-brass-400">
+            <Icon name="seal" size={14} />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-[11px] font-medium text-brass-200">
+              {pending} awaiting signature
+            </span>
+            <span className="block font-mono text-[9px] uppercase tracking-[0.1em] text-bone-500">
+              review before expiry
+            </span>
+          </span>
+          <Icon name="arrowRight" size={12} className="text-brass-500" />
+        </button>
+      )}
+
+      <div className="border-t border-bone-100/10 p-2.5">
+        <div className="flex items-center gap-2 px-1">
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-bone-100/15 bg-bone-100/[0.05] font-mono text-[10px] uppercase text-bone-300">
+            {operator.username.slice(0, 2)}
+          </span>
+          <span className="min-w-0 flex-1 leading-tight">
+            <span className="block truncate font-mono text-[11px] text-bone-200">{operator.username}</span>
+            <span className="block truncate font-mono text-[9px] uppercase tracking-[0.08em] text-bone-500">
+              {operator.role}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={signOut}
+            className="rounded-sm p-1.5 text-bone-500 transition-colors duration-150 hover:bg-bone-100/[0.06] hover:text-bone-200"
+            title="Sign out"
+            aria-label="Sign out"
+          >
+            <Icon name="power" size={14} />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
   return (
-    <div className="min-h-screen flex bg-[#09090b] text-zinc-100">
-      {/* Sidebar */}
-      <aside className="w-56 border-r border-zinc-800 bg-[#09090b] flex flex-col shrink-0">
-        <div className="h-12 px-4 border-b border-zinc-800 flex items-center gap-2">
-          <div className="w-5 h-5 rounded bg-zinc-100 text-zinc-950 flex items-center justify-center font-bold text-xs font-mono">
-            S
-          </div>
-          <span className="font-semibold text-sm tracking-tight">SYNAPSE NEXUS</span>
-        </div>
-
-        <div className="p-3 space-y-5 flex-1 overflow-y-auto">
-          <div className="space-y-1">
-            <div className="px-2 text-[10px] font-mono text-zinc-500 uppercase tracking-wider">Operations</div>
-            {(
-              [
-                ['home', 'Product Home'],
-                ['overview', 'Overview'],
-                ['exceptions', `Exception Center (${exceptions.length})`],
-                ['investigations', 'Investigations'],
-                ['customers', 'Customers 360'],
-                ['approvals', `Approvals (${pendingApprovals})`],
-                ['executions', 'Workflow Executions'],
-              ] as [NavId, string][]
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setNav(id)}
-                className={`w-full text-left px-2.5 py-1.5 rounded text-xs transition-colors ${
-                  nav === id ? 'bg-zinc-800 text-zinc-100 font-medium' : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          <div className="space-y-1">
-            <div className="px-2 text-[10px] font-mono text-zinc-500 uppercase tracking-wider">Platform</div>
-            {(
-              [
-                ['integrations', 'Integrations & Registry'],
-                ['benchmark', 'Track 2 Benchmark'],
-                ['observability', 'Observability & Config'],
-              ] as [NavId, string][]
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setNav(id)}
-                className={`w-full text-left px-2.5 py-1.5 rounded text-xs transition-colors ${
-                  nav === id ? 'bg-zinc-800 text-zinc-100 font-medium' : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="p-3 border-t border-zinc-800 space-y-2 text-[11px] font-mono text-zinc-400">
-          <div className="space-y-1">
-            <div className="text-[10px] text-zinc-500 uppercase">Operator JWT</div>
-            <select
-              value={authUser?.username || 'maya.lin'}
-              onChange={(e) => {
-                const creds: Record<string, string> = {
-                  'maya.lin': 'ops-manager-2026',
-                  'arjun.mehta': 'finance-2026',
-                  'junior.analyst': 'analyst-2026',
-                };
-                signInAs(e.target.value, creds[e.target.value]);
-              }}
-              aria-label="Operator login"
-              className="w-full bg-[#0c0c0e] border border-zinc-800 rounded px-2 py-1 text-[11px] text-zinc-200"
-            >
-              <option value="maya.lin">maya.lin (ops_mgr)</option>
-              <option value="arjun.mehta">arjun.mehta (finance)</option>
-              <option value="junior.analyst">junior.analyst (analyst)</option>
-            </select>
-          </div>
-          <div className="flex items-center justify-between">
-            <span>ORDERS ERP</span>
-            <span className={ordersOk ? 'text-emerald-400' : 'text-red-400'}>{ordersOk ? 'Healthy' : 'Down'}</span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span>SUPPORT DESK</span>
-            <span className={supportOk ? 'text-emerald-400' : 'text-red-400'}>{supportOk ? 'Healthy' : 'Down'}</span>
-          </div>
-        </div>
+    <div className="flex min-h-screen bg-ink-950 text-bone-100">
+      <aside className="sticky top-0 hidden h-screen w-[228px] shrink-0 border-r border-bone-100/10 lg:block">
+        {sidebar}
       </aside>
 
-      {/* Main Content */}
-      <div className="flex-1 flex flex-col min-w-0">
-        {errorBanner && (
-          <div className="bg-red-950/60 border-b border-red-900 px-4 py-2 text-xs font-mono text-red-300 flex items-center justify-between">
-            <span>ERROR: {errorBanner}</span>
-            <button type="button" onClick={() => setErrorBanner(null)} className="text-red-400 hover:text-red-200">
+      {mobileNav && (
+        <div className="fixed inset-0 z-50 lg:hidden">
+          <button
+            type="button"
+            aria-label="Close navigation"
+            className="absolute inset-0 bg-ink-950/70 backdrop-blur-[2px]"
+            onClick={() => setMobileNav(false)}
+          />
+          <div
+            ref={drawerRef}
+            className="absolute inset-y-0 left-0 w-[248px] border-r border-bone-100/12 shadow-[18px_0_48px_-24px_rgba(0,0,0,0.9)]"
+            style={{ animation: 'drawer-in 260ms cubic-bezier(0.32,0.72,0,1) both' }}
+          >
+            {sidebar}
+          </div>
+        </div>
+      )}
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center gap-3 border-b border-bone-100/10 bg-ink-950/85 px-3 backdrop-blur-md sm:px-5">
+          <button
+            type="button"
+            onClick={() => setMobileNav(true)}
+            className="rounded-sm p-1.5 text-bone-400 transition-colors duration-150 hover:bg-bone-100/[0.06] hover:text-bone-100 lg:hidden"
+            aria-label="Open navigation"
+          >
+            <Icon name="menu" size={17} />
+          </button>
+
+          <div className="flex min-w-0 items-baseline gap-2">
+            <span className="truncate text-[13px] font-semibold tracking-[-0.01em] text-bone-50">{activeLabel}</span>
+            <span className="hidden font-mono text-[9px] uppercase tracking-[0.16em] text-bone-500 sm:inline">
+              {activeGroup}
+            </span>
+          </div>
+
+          <div className="ml-auto flex items-center gap-3 sm:gap-4">
+            <div className="hidden items-center gap-3 md:flex">
+              <HealthChip label="Dolibarr" status={status?.dolibarr.status} />
+              <span className="h-3 w-px bg-bone-100/12" aria-hidden="true" />
+              <HealthChip label="Gitea" status={status?.gitea.status} />
+              <span className="h-3 w-px bg-bone-100/12" aria-hidden="true" />
+              <HealthChip label="Synapse" status={status?.synapse.status} />
+              <span className="h-3 w-px bg-bone-100/12" aria-hidden="true" />
+              <HealthChip label="Model" status={status?.llm.status} />
+            </div>
+            <span className="hidden font-mono text-[9px] uppercase tracking-[0.1em] text-bone-700 xl:inline">
+              {syncedAt ? `synced ${syncedAt}` : ''}
+            </span>
+            <button
+              type="button"
+              onClick={loadCore}
+              className="rounded-sm border border-bone-100/12 p-1.5 text-bone-400 transition-colors duration-150 hover:border-bone-100/25 hover:text-bone-100"
+              title="Refresh control-plane state"
+              aria-label="Refresh control-plane state"
+            >
+              <Icon name="refresh" size={14} />
+            </button>
+          </div>
+        </header>
+
+        {error && (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-3 border-b border-oxblood-500/30 bg-oxblood-500/[0.08] px-4 py-1.5"
+          >
+            <span className="flex min-w-0 items-start gap-2 font-mono text-[10px] leading-relaxed text-oxblood-300">
+              <Icon name="alert" size={12} className="mt-[1px] shrink-0" />
+              <span className="break-words">{error}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              className="shrink-0 font-mono text-[10px] uppercase tracking-[0.1em] text-oxblood-400 transition-colors hover:text-oxblood-300"
+            >
               dismiss
             </button>
           </div>
         )}
 
-        {nav === 'overview' && (
-          <OverviewView
-            health={health}
-            exceptions={exceptions}
-            approvals={approvals}
-            investigations={investigations}
-            multiAgentRes={multiAgentRes}
-            automationState={automationState}
-            onRunMultiAgent={() => api.runMultiAgent().then((r) => { setMultiAgentRes(r); notify('Multi-agent coordination complete'); }).catch((e) => setErrorBanner(e.message))}
-            onRunSweep={() => api.runAutomationSweep().then((r) => { setAutomationState(r.state); refreshCore(); notify('Watchdog sweep complete'); }).catch((e) => setErrorBanner(e.message))}
-            onInvestigate={(q) => {
-              setQuery(q);
-              runStreamQuery(q);
-            }}
-          />
-        )}
-
-        {nav === 'exceptions' && (
-          <ExceptionCenterView
-            exceptions={exceptions}
-            onRefresh={refreshCore}
-            onInvestigate={(q) => {
-              setQuery(q);
-              runStreamQuery(q);
-            }}
-          />
-        )}
-
-        {nav === 'investigations' && (
-          <InvestigationWorkspace
-            query={query}
-            setQuery={setQuery}
-            running={running}
-            streamStatus={streamStatus}
-            result={result}
-            onRunQuery={runStreamQuery}
-            onNavigateApprovals={() => setNav('approvals')}
-          />
-        )}
-
-        {nav === 'customers' && (
-          <Customers360View
-            snapshot={snapshot}
-            onInvestigateCustomer={(q) => {
-              setQuery(q);
-              runStreamQuery(q);
-            }}
-          />
-        )}
-
-        {nav === 'approvals' && (
-          <ApprovalsCenterView approvals={approvals} authUser={authUser} onDecide={handleDecideApproval} onRefresh={refreshCore} />
-        )}
-
-        {nav === 'executions' && (
-          <ExecutionsView
-            executions={executions.executions}
-            events={executions.events}
-            onRefresh={() => api.getExecutions().then(setExecutions)}
-          />
-        )}
-
-        {nav === 'integrations' && (
-          <IntegrationsView
-            integrationsData={integrationsData}
-            onDiscover={() => api.discoverRoutes().then(() => api.getIntegrations().then(setIntegrationsData))}
-            onApproveRoute={(rid) => api.approveRoute(rid).then(() => api.getIntegrations().then(setIntegrationsData))}
-          />
-        )}
-
-        {nav === 'benchmark' && (
-          <BenchmarkView
-            benchmark={benchmark}
-            running={benchRunning}
-            onRun={() => {
-              setBenchRunning(true);
-              api.runBenchmark('SHP-9042').then(setBenchmark).finally(() => setBenchRunning(false));
-            }}
-          />
-        )}
-
-        {nav === 'observability' && (
-          <ObservabilityView
-            circuits={circuits}
-            traces={result?.trace || liveTraces}
-            mcpConfig={mcpConfig}
-            onNotify={notify}
-          />
-        )}
+        <main className="min-w-0 flex-1 px-3 py-4 sm:px-5 sm:py-5">
+          <div className="mx-auto w-full max-w-[1440px]">
+            {nav === 'workbench' && <WorkbenchView status={status} seed={seed} onApprovalsChanged={loadCore} />}
+            {nav === 'council' && <CouncilView operator={operator} />}
+            {nav === 'exceptions' && (
+              <ExceptionsView items={exceptions} notes={exceptionNotes} onInvestigate={investigate} />
+            )}
+            {nav === 'approvals' && <ApprovalsView approvals={approvals} operator={operator} onRefresh={loadCore} />}
+            {nav === 'executions' && <ExecutionsView executions={executions} receipts={receipts} />}
+            {nav === 'customers' && <CustomerView onInvestigate={investigate} />}
+            {nav === 'integrations' && (
+              <IntegrationsView data={integrations} onRefresh={() => api.integrations().then(setIntegrations)} />
+            )}
+            {nav === 'observability' && <ObservabilityView data={observability} />}
+          </div>
+        </main>
       </div>
 
-      {toast && (
-        <div className="fixed bottom-4 right-4 z-50 px-3.5 py-2 rounded bg-zinc-900 border border-zinc-700 text-xs font-mono text-zinc-100 shadow-lg">
-          {toast}
-        </div>
-      )}
+      <style>{`@keyframes drawer-in { from { transform: translateX(-100%); } to { transform: none; } }`}</style>
     </div>
   );
 }
-
-export default App;

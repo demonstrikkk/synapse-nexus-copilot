@@ -1,0 +1,394 @@
+{
+  "version": 1,
+  "repo_hash": "6b7f7eb90de9bbbd16257cfb88a8426ffaa7e03a6d28584169e9f5e1ade81d7a",
+  "language": "python",
+  "framework": "fastapi",
+  "package_import_root": "synapse_auto_server",
+  "captured_functions": true,
+  "files": {
+    "undefined": {},
+    "synapse_auto_server.py": {
+      "sha": "03c2e43664da15781800eaab9088bd522b4342be7748060ec54d262ad5aed154",
+      "endpoints": [],
+      "functions": [
+        {
+          "module": "synapse_auto_server",
+          "qualname": "health",
+          "signature": "def health() -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server.py",
+          "start_line": 19,
+          "end_line": 27
+        },
+        {
+          "module": "synapse_auto_server",
+          "qualname": "list_customers",
+          "signature": "def list_customers() -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server.py",
+          "start_line": 31,
+          "end_line": 39
+        },
+        {
+          "module": "synapse_auto_server",
+          "qualname": "get_customer",
+          "signature": "def get_customer(name: Any = None) -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server.py",
+          "start_line": 43,
+          "end_line": 51
+        },
+        {
+          "module": "synapse_auto_server",
+          "qualname": "list_sales_orders",
+          "signature": "def list_sales_orders() -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server.py",
+          "start_line": 55,
+          "end_line": 63
+        },
+        {
+          "module": "synapse_auto_server",
+          "qualname": "get_sales_order",
+          "signature": "def get_sales_order(name: Any = None) -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server.py",
+          "start_line": 67,
+          "end_line": 75
+        },
+        {
+          "module": "synapse_auto_server",
+          "qualname": "list_delivery_notes",
+          "signature": "def list_delivery_notes() -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server.py",
+          "start_line": 79,
+          "end_line": 87
+        },
+        {
+          "module": "synapse_auto_server",
+          "qualname": "list_items",
+          "signature": "def list_items() -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server.py",
+          "start_line": 91,
+          "end_line": 99
+        },
+        {
+          "module": "synapse_auto_server",
+          "qualname": "get_item",
+          "signature": "def get_item(name: Any = None) -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server.py",
+          "start_line": 103,
+          "end_line": 111
+        },
+        {
+          "module": "synapse_auto_server",
+          "qualname": "list_bins",
+          "signature": "def list_bins() -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server.py",
+          "start_line": 115,
+          "end_line": 123
+        },
+        {
+          "module": "synapse_auto_server",
+          "qualname": "list_suppliers",
+          "signature": "def list_suppliers() -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server.py",
+          "start_line": 127,
+          "end_line": 135
+        },
+        {
+          "module": "synapse_auto_server",
+          "qualname": "list_purchase_orders",
+          "signature": "def list_purchase_orders() -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server.py",
+          "start_line": 139,
+          "end_line": 147
+        }
+      ]
+    },
+    "synapse_auto_server_2.py": {
+      "sha": "b52e34b2b24ae14cc48c64e723d7dcb6340a8a3054a96c1845d437b2f41c1167",
+      "endpoints": [],
+      "functions": [
+        {
+          "module": "synapse_auto_server_2",
+          "qualname": "health",
+          "signature": "def health() -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server_2.py",
+          "start_line": 19,
+          "end_line": 27
+        },
+        {
+          "module": "synapse_auto_server_2",
+          "qualname": "list_customers",
+          "signature": "def list_customers() -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server_2.py",
+          "start_line": 31,
+          "end_line": 39
+        },
+        {
+          "module": "synapse_auto_server_2",
+          "qualname": "get_customer",
+          "signature": "def get_customer(name: Any = None) -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server_2.py",
+          "start_line": 43,
+          "end_line": 51
+        },
+        {
+          "module": "synapse_auto_server_2",
+          "qualname": "list_sales_orders",
+          "signature": "def list_sales_orders() -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server_2.py",
+          "start_line": 55,
+          "end_line": 63
+        },
+        {
+          "module": "synapse_auto_server_2",
+          "qualname": "get_sales_order",
+          "signature": "def get_sales_order(name: Any = None) -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server_2.py",
+          "start_line": 67,
+          "end_line": 75
+        },
+        {
+          "module": "synapse_auto_server_2",
+          "qualname": "list_delivery_notes",
+          "signature": "def list_delivery_notes() -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server_2.py",
+          "start_line": 79,
+          "end_line": 87
+        },
+        {
+          "module": "synapse_auto_server_2",
+          "qualname": "list_items",
+          "signature": "def list_items() -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server_2.py",
+          "start_line": 91,
+          "end_line": 99
+        },
+        {
+          "module": "synapse_auto_server_2",
+          "qualname": "get_item",
+          "signature": "def get_item(name: Any = None) -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server_2.py",
+          "start_line": 103,
+          "end_line": 111
+        },
+        {
+          "module": "synapse_auto_server_2",
+          "qualname": "list_bins",
+          "signature": "def list_bins() -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server_2.py",
+          "start_line": 115,
+          "end_line": 123
+        },
+        {
+          "module": "synapse_auto_server_2",
+          "qualname": "list_suppliers",
+          "signature": "def list_suppliers() -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server_2.py",
+          "start_line": 127,
+          "end_line": 135
+        },
+        {
+          "module": "synapse_auto_server_2",
+          "qualname": "list_purchase_orders",
+          "signature": "def list_purchase_orders() -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server_2.py",
+          "start_line": 139,
+          "end_line": 147
+        }
+      ]
+    },
+    "synapse_auto_server_3.py": {
+      "sha": "b52e34b2b24ae14cc48c64e723d7dcb6340a8a3054a96c1845d437b2f41c1167",
+      "endpoints": [],
+      "functions": [
+        {
+          "module": "synapse_auto_server_3",
+          "qualname": "health",
+          "signature": "def health() -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server_3.py",
+          "start_line": 19,
+          "end_line": 27
+        },
+        {
+          "module": "synapse_auto_server_3",
+          "qualname": "list_customers",
+          "signature": "def list_customers() -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server_3.py",
+          "start_line": 31,
+          "end_line": 39
+        },
+        {
+          "module": "synapse_auto_server_3",
+          "qualname": "get_customer",
+          "signature": "def get_customer(name: Any = None) -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server_3.py",
+          "start_line": 43,
+          "end_line": 51
+        },
+        {
+          "module": "synapse_auto_server_3",
+          "qualname": "list_sales_orders",
+          "signature": "def list_sales_orders() -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server_3.py",
+          "start_line": 55,
+          "end_line": 63
+        },
+        {
+          "module": "synapse_auto_server_3",
+          "qualname": "get_sales_order",
+          "signature": "def get_sales_order(name: Any = None) -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server_3.py",
+          "start_line": 67,
+          "end_line": 75
+        },
+        {
+          "module": "synapse_auto_server_3",
+          "qualname": "list_delivery_notes",
+          "signature": "def list_delivery_notes() -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server_3.py",
+          "start_line": 79,
+          "end_line": 87
+        },
+        {
+          "module": "synapse_auto_server_3",
+          "qualname": "list_items",
+          "signature": "def list_items() -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server_3.py",
+          "start_line": 91,
+          "end_line": 99
+        },
+        {
+          "module": "synapse_auto_server_3",
+          "qualname": "get_item",
+          "signature": "def get_item(name: Any = None) -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server_3.py",
+          "start_line": 103,
+          "end_line": 111
+        },
+        {
+          "module": "synapse_auto_server_3",
+          "qualname": "list_bins",
+          "signature": "def list_bins() -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server_3.py",
+          "start_line": 115,
+          "end_line": 123
+        },
+        {
+          "module": "synapse_auto_server_3",
+          "qualname": "list_suppliers",
+          "signature": "def list_suppliers() -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server_3.py",
+          "start_line": 127,
+          "end_line": 135
+        },
+        {
+          "module": "synapse_auto_server_3",
+          "qualname": "list_purchase_orders",
+          "signature": "def list_purchase_orders() -> dict:",
+          "docstring": "",
+          "is_async": false,
+          "is_public": true,
+          "file_path": "synapse_auto_server_3.py",
+          "start_line": 139,
+          "end_line": 147
+        }
+      ]
+    }
+  },
+  "lines_scanned": 634,
+  "updated_at": 1796215479804
+}
