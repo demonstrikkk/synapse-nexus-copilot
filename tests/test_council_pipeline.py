@@ -292,16 +292,24 @@ def test_forged_tool_requires_validated_status_before_approval():
 
 
 # ── API gate ────────────────────────────────────────────────────────────────
-def test_council_api_is_opt_in(monkeypatch):
+def test_council_api_is_opt_in(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
 
     from agent_orchestrator.config import reset_settings_cache
     from agent_orchestrator.main import app
 
+    monkeypatch.setenv("NEXUS_DEMO_SEED", "true")
+    monkeypatch.setenv("SYNAPSE_CONTROL_DB_PATH", str(tmp_path / "control.db"))
     monkeypatch.delenv("NEXUS_COUNCIL_ENABLED", raising=False)
     reset_settings_cache()
     with TestClient(app) as client:
-        response = client.get("/api/council/status")
+        login = client.post(
+            "/api/auth/login",
+            json={"username": "maya.lin", "password": "ops-manager-2026"},
+        )
+        assert login.status_code == 200, login.text
+        headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+        response = client.get("/api/council/status", headers=headers)
     assert response.status_code == 200
     assert response.json()["enabled"] is False
 

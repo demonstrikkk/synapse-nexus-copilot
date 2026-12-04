@@ -265,6 +265,7 @@ class Limits:
 @dataclass(frozen=True)
 class Settings:
     mode: str = "live"  # live | degraded
+    environment: str = "development"  # development | staging | production
     dolibarr: DolibarrConfig = field(default_factory=DolibarrConfig)
     gitea: GiteaConfig = field(default_factory=GiteaConfig)
     synapse: SynapseCLIConfig = field(default_factory=SynapseCLIConfig)
@@ -277,8 +278,52 @@ class Settings:
     jwt_secret: str = ""
     approval_secret: str = ""
     allow_degraded_startup: bool = True
+    # Seeding the three demo operators is an explicit demonstration choice, not
+    # the default behaviour of a live deployment.
+    demo_seed: bool = False
+    bootstrap_admin_username: str = ""
+    bootstrap_admin_password: str = ""
+    bootstrap_admin_name: str = "Bootstrap Administrator"
+    # auto               = prefer Synapse MCP, direct adapter remains labelled
+    # strict_synapse     = investigation reads must use approved Synapse tools
+    # diagnostic_direct  = direct adapters only, clearly labelled
+    investigation_mode: str = "auto"
+    # The FastAPI app still mounts the retired sandbox routes for source
+    # compatibility. They are disabled by default and must be switched on
+    # explicitly; they are not part of the live product.
+    legacy_sandbox: bool = False
+    stream_token_ttl_seconds: int = 60
     dolibarr_adapter_url: str = "http://127.0.0.1:8121"
     gitea_adapter_url: str = "http://127.0.0.1:8122"
+
+    def startup_errors(self) -> List[str]:
+        """Fatal misconfiguration that must stop a live process.
+
+        A live enterprise deployment must never silently invent an ephemeral
+        signing secret or create known demo accounts.
+        """
+        errors: List[str] = []
+        if self.mode == "live":
+            if not self.jwt_secret:
+                errors.append(
+                    "SYNAPSE_JWT_SECRET is required in live mode; refusing to sign tokens "
+                    "with an ephemeral secret."
+                )
+            if not self.approval_secret:
+                errors.append(
+                    "SYNAPSE_APPROVAL_SECRET is required in live mode; refusing to sign "
+                    "approvals with an ephemeral secret."
+                )
+        if self.demo_seed and self.environment not in {"development", "test"}:
+            errors.append(
+                f"NEXUS_DEMO_SEED=true is not allowed in NEXUS_ENV={self.environment}; "
+                "demo accounts must never be active outside development."
+            )
+        if self.investigation_mode not in {"auto", "strict_synapse", "diagnostic_direct"}:
+            errors.append(
+                "NEXUS_INVESTIGATION_MODE must be auto, strict_synapse or diagnostic_direct."
+            )
+        return errors
 
     def missing_live_requirements(self) -> List[str]:
         missing: List[str] = []
@@ -307,6 +352,10 @@ class Settings:
         """Safe, secret-free configuration snapshot for the API/UI."""
         return {
             "mode": self.mode,
+            "environment": self.environment,
+            "demo_seed": self.demo_seed,
+            "investigation_mode": self.investigation_mode,
+            "legacy_sandbox": self.legacy_sandbox,
             "dolibarr": {
                 "base_url": self.dolibarr.base_url,
                 "read_configured": self.dolibarr.read_configured,
@@ -391,8 +440,21 @@ def _default_synapse_project_dir(name: str) -> str:
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
+    mode = _env("NEXUS_MODE", "live").lower() or "live"
+    # A live (demo/enterprise) deployment reads through approved Synapse
+    # capabilities by default. Development and test runs may still use the
+    # direct adapter unless strict mode is requested explicitly.
+    default_mode = "strict_synapse" if mode == "live" else "auto"
     return Settings(
-        mode=_env("NEXUS_MODE", "live").lower() or "live",
+        mode=mode,
+        environment=_env("NEXUS_ENV", "development").lower() or "development",
+        demo_seed=_env_bool("NEXUS_DEMO_SEED", False),
+        bootstrap_admin_username=_env("NEXUS_BOOTSTRAP_ADMIN_USERNAME"),
+        bootstrap_admin_password=_env("NEXUS_BOOTSTRAP_ADMIN_PASSWORD"),
+        bootstrap_admin_name=_env("NEXUS_BOOTSTRAP_ADMIN_NAME", "Bootstrap Administrator")
+        or "Bootstrap Administrator",
+        investigation_mode=(_env("NEXUS_INVESTIGATION_MODE", default_mode).lower() or default_mode),
+        legacy_sandbox=_env_bool("NEXUS_LEGACY_SANDBOX", False),
         dolibarr=DolibarrConfig(
             base_url=_env("DOLIBARR_BASE_URL").rstrip("/"),
             api_key=_env("DOLIBARR_API_KEY"),
@@ -473,6 +535,7 @@ def get_settings() -> Settings:
         jwt_secret=_env("SYNAPSE_JWT_SECRET"),
         approval_secret=_env("SYNAPSE_APPROVAL_SECRET"),
         allow_degraded_startup=_env_bool("NEXUS_ALLOW_DEGRADED", True),
+        stream_token_ttl_seconds=_env_int("NEXUS_STREAM_TOKEN_TTL_SECONDS", 60),
         dolibarr_adapter_url=_env("NEXUS_DOLIBARR_ADAPTER_URL", "http://127.0.0.1:8121").rstrip("/"),
         gitea_adapter_url=_env("NEXUS_GITEA_ADAPTER_URL", "http://127.0.0.1:8122").rstrip("/"),
     )

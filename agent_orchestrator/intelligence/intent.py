@@ -22,6 +22,7 @@ INTENTS = (
     "inventory_procurement",
     "customer_360",
     "support_escalation",
+    "blast_radius",
     "unknown",
 )
 
@@ -97,6 +98,7 @@ def deterministic_classify(query: str) -> IntentResult:
         "inventory_procurement": 0.0,
         "customer_360": 0.0,
         "support_escalation": 0.0,
+        "blast_radius": 0.0,
     }
 
     def hit(words: List[str], weight: float, key: str) -> None:
@@ -123,10 +125,29 @@ def deterministic_classify(query: str) -> IntentResult:
         0.45,
         "support_escalation",
     )
+    hit(
+        [
+            "blast radius",
+            "blast-radius",
+            "business impact",
+            "what else is affected",
+            "what else does",
+            "affected orders",
+            "affected customers",
+            "exposure",
+            "operational impact",
+            "impact of issue",
+            "if release",
+            "slips by",
+        ],
+        0.75,
+        "blast_radius",
+    )
     if entities.get("order_ref"):
         scores["fulfilment_investigation"] += 0.2
     if entities.get("issue_ref"):
         scores["support_escalation"] += 0.25
+        scores["blast_radius"] += 0.10
     if "customer" in text and not entities.get("issue_ref"):
         scores["customer_360"] += 0.05
 
@@ -155,6 +176,8 @@ def deterministic_classify(query: str) -> IntentResult:
         or entities.get("customer_code")
     ):
         missing.append("issue number or customer identity")
+    if intent == "blast_radius" and not entities.get("issue_ref"):
+        missing.append("Gitea issue number")
     if intent == "unknown":
         missing.append("a supported operational question")
 
@@ -189,6 +212,12 @@ def _objective_for(intent: str, entities: Dict[str, Optional[str]]) -> str:
         return f"Build a consolidated, evidence-backed profile of {target or 'the requested customer'} across Dolibarr and Gitea."
     if intent == "support_escalation":
         return f"Investigate the support issue {target or ''} and determine whether an escalation is warranted.".strip()
+    if intent == "blast_radius":
+        return (
+            f"Compute the deterministic business impact of {target or 'the named Gitea issue'} "
+            "by linking the issue to exact Dolibarr product references, then to open "
+            "sales-order lines, affected customers and exposed value."
+        )
     return "Clarify the operational question before starting an investigation."
 
 

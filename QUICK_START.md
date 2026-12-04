@@ -142,7 +142,8 @@ See [docs/SYNAPSE_BUILD.md](docs/SYNAPSE_BUILD.md) for both integrations.
 ## Verify
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q                       # 41 passed
+.\.venv\Scripts\python.exe -m pytest -q                       # 88 passed
+.\.venv\Scripts\python.exe scripts\secret_scan.py             # secret scan
 .\.venv\Scripts\python.exe scripts\verify_end_to_end.py       # live-stack checks
 ```
 

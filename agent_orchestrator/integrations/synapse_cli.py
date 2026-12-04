@@ -220,14 +220,48 @@ class SynapseCLI:
         generated = _find_generated_server(project, since, result.stdout) if local else None
         cli_version = (self.version().stdout.strip().splitlines() or [""])[0] if self.available else ""
 
+        # A successful CLI build and a ready MCP server are two different facts.
+        # Keep both, and never report READY when the tool contract could not be
+        # read.
+        build_succeeded = bool(
+            result.ok and (server_id if transport == "hosted" else generated)
+        )
+        tool_error = ""
+        tools: List[Dict[str, Any]] = []
+        tool_store = ""
+        if build_succeeded and transport == "local" and generated:
+            _apply_python311_compat(generated)
+            server_env = {"ENDPOINT_BASE_URL": base_url} if base_url else None
+            tools, tool_error = list_tools_with_error(generated, timeout=30, env=server_env)
+            tool_store = str(generated)
+        elif build_succeeded and transport == "hosted" and server_id:
+            spec = self._hosted_spec(server_id, base_url)
+            if spec is None:
+                tool_error = "The Synapse API key is not configured, so the hosted MCP server cannot be reached."
+            else:
+                try:
+                    from .mcp_hub import get_hub
+
+                    tools = get_hub().list_tools(
+                        spec, timeout=get_settings().synapse_mcp.connect_timeout_seconds
+                    )
+                except Exception as exc:  # recorded, never hidden
+                    tool_error = f"hosted tool discovery failed: {exc}"
+                tool_store = f"synapse://{server_id}"
+        mcp_ready = bool(build_succeeded and tools)
+
         if not result.ok:
             status = "FAILED"
-        elif transport == "hosted":
-            # A hosted build succeeds only when the service handed back a
-            # server id. Anything else is not a usable artifact.
-            status = "SUCCEEDED" if server_id else "NO_SERVER_ID"
+        elif not build_succeeded:
+            status = "NO_SERVER_ID" if transport == "hosted" else "NO_ARTIFACT"
+        elif not mcp_ready:
+            status = "MCP_NOT_READY"
         else:
-            status = "SUCCEEDED" if generated else "NO_ARTIFACT"
+            status = "SUCCEEDED"
+
+        stored_stderr = result.stderr
+        if tool_error:
+            stored_stderr = (stored_stderr + f"\n[nexus] {tool_error}").strip()
 
         build_id = repository.record_synapse_build(
             integration_id=integration_id,
@@ -241,7 +275,7 @@ class SynapseCLI:
             exit_code=result.exit_code,
             generated_path=str(generated) if generated else None,
             stdout=result.stdout,
-            stderr=result.stderr,
+            stderr=stored_stderr,
             started_at=started_at,
             finished_at=finished_at,
             metadata={
@@ -253,48 +287,41 @@ class SynapseCLI:
                 "server_name": server_name,
                 "endpoint_base_url": base_url,
                 "synapse_session": _parse_session(result.stdout),
+                "build_succeeded": build_succeeded,
+                "mcp_ready": mcp_ready,
+                "tool_error": tool_error,
+                "tool_count": len(tools),
             },
         )
 
-        tools: List[Dict[str, Any]] = []
-        tool_store = ""
-        if transport == "local" and generated:
-            _apply_python311_compat(generated)
-            server_env = {"ENDPOINT_BASE_URL": base_url} if base_url else None
-            tools = list_tools_sync(generated, timeout=30, env=server_env)
-            tool_store = str(generated)
-        elif transport == "hosted" and server_id:
-            spec = self._hosted_spec(server_id, base_url)
-            if spec is not None:
-                try:
-                    from .mcp_hub import get_hub
-
-                    tools = get_hub().list_tools(
-                        spec, timeout=get_settings().synapse_mcp.connect_timeout_seconds
-                    )
-                except Exception as exc:  # recorded, never hidden
-                    result = CommandResult(
-                        argv=result.argv,
-                        exit_code=result.exit_code,
-                        stdout=result.stdout,
-                        stderr=(result.stderr + f"\n[nexus] hosted tool discovery failed: {exc}").strip(),
-                        duration_ms=result.duration_ms,
-                    )
-                tool_store = f"synapse://{server_id}"
+        adoption: Optional[Dict[str, Any]] = None
         if tools:
+            from .orchestration.capabilities import known_capability_ids
+
             repository.record_generated_tools(build_id, tool_store, tools)
+            adoption = repository.adopt_capabilities(
+                integration_id=integration_id,
+                build_id=build_id,
+                tools=tools,
+                provenance="synapse_hosted_mcp" if transport == "hosted" else "mcp_stdio_tool",
+                known_capability_ids=known_capability_ids(),
+            )
 
         return {
             "build_id": build_id,
             "integration_id": integration_id,
             "status": status,
+            "build_succeeded": build_succeeded,
+            "mcp_ready": mcp_ready,
+            "tool_error": tool_error,
+            "capability_adoption": adoption,
             "transport": transport,
             "server_id": server_id,
             "server_name": server_name,
             "exit_code": result.exit_code,
             "argv": redact_argv(argv),
             "stdout": result.stdout[-20000:],
-            "stderr": result.stderr[-20000:],
+            "stderr": stored_stderr[-20000:],
             "duration_ms": result.duration_ms,
             "generated_path": str(generated) if generated else None,
             "tools": tools,
@@ -429,10 +456,18 @@ def list_tools_sync(
     server_path: Path, timeout: float = 30.0, env: Optional[Dict[str, str]] = None
 ) -> List[Dict[str, Any]]:
     """Start the generated server over stdio and read its real tool list."""
+    tools, _ = list_tools_with_error(server_path, timeout, env)
+    return tools
+
+
+def list_tools_with_error(
+    server_path: Path, timeout: float = 30.0, env: Optional[Dict[str, str]] = None
+) -> tuple[List[Dict[str, Any]], str]:
+    """Read the real tool list and return the failure reason instead of hiding it."""
     try:
-        return asyncio.run(_list_tools_async(server_path, timeout, env))
-    except Exception:
-        return []
+        return asyncio.run(_list_tools_async(server_path, timeout, env)), ""
+    except Exception as exc:  # noqa: BLE001 - the caller persists the real error
+        return [], f"local tool discovery failed: {exc}"
 
 
 def find_cli() -> Optional[str]:

@@ -1,6 +1,14 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../api';
-import type { Customer360, ExceptionItem, IntegrationsResponse, Integration, Observability } from '../types';
+import type {
+  CapabilityRegistryList,
+  Customer360,
+  ExceptionItem,
+  IntegrationsResponse,
+  Integration,
+  Observability,
+  Operator,
+} from '../types';
 import { Icon } from './icons';
 import { Badge, EmptyState, JsonBlock, KeyValue, Panel, SectionLabel, StatusPill, statusTone } from './ui';
 
@@ -16,10 +24,45 @@ function ErrorBar({ message }: { message: string }) {
   );
 }
 
-export function IntegrationsView({ data, onRefresh }: { data: IntegrationsResponse | null; onRefresh: () => void }) {
+export function IntegrationsView({
+  data,
+  operator,
+  onRefresh,
+}: {
+  data: IntegrationsResponse | null;
+  operator: Operator | null;
+  onRefresh: () => void;
+}) {
   const [busy, setBusy] = useState<string | null>(null);
   const [output, setOutput] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [registry, setRegistry] = useState<CapabilityRegistryList | null>(null);
+
+  const loadRegistry = () => {
+    api
+      .capabilityRegistry()
+      .then(setRegistry)
+      .catch((err) => setError(err instanceof Error ? err.message : String(err)));
+  };
+
+  useEffect(() => {
+    loadRegistry();
+  }, []);
+
+  const canReview = operator?.role === 'admin' || operator?.role === 'operations_manager';
+
+  const review = async (capabilityId: string, enabled: boolean, version: number) => {
+    setBusy(`review:${capabilityId}`);
+    setError(null);
+    try {
+      await api.reviewCapability(capabilityId, enabled, version);
+      loadRegistry();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const callHealth = async (integration: Integration) => {
     setBusy(`health:${integration.integration_id}`);
@@ -163,6 +206,16 @@ export function IntegrationsView({ data, onRefresh }: { data: IntegrationsRespon
               <KeyValue label="CLI version" mono>
                 {integration.latest_build.cli_version}
               </KeyValue>
+              <KeyValue label="Build succeeded">
+                <Badge tone={integration.latest_build.build_succeeded ? 'good' : 'bad'}>
+                  {integration.latest_build.build_succeeded ? 'yes' : 'no'}
+                </Badge>
+              </KeyValue>
+              <KeyValue label="MCP ready">
+                <Badge tone={integration.latest_build.mcp_ready ? 'good' : 'warn'}>
+                  {integration.latest_build.mcp_ready ? 'yes' : 'no'}
+                </Badge>
+              </KeyValue>
               <div className="sm:col-span-2 lg:col-span-3">
                 <KeyValue label="Serving server" mono>
                   {integration.mcp?.server || integration.latest_build.generated_path || '—'}
@@ -172,6 +225,13 @@ export function IntegrationsView({ data, onRefresh }: { data: IntegrationsRespon
                 <div className="sm:col-span-2 lg:col-span-4">
                   <KeyValue label="Synapse server id" mono>
                     {integration.latest_build.server_id}
+                  </KeyValue>
+                </div>
+              )}
+              {integration.latest_build.tool_error && (
+                <div className="sm:col-span-2 lg:col-span-4">
+                  <KeyValue label="Tool-list error" mono>
+                    <span className="text-oxblood-300">{integration.latest_build.tool_error}</span>
                   </KeyValue>
                 </div>
               )}
@@ -246,6 +306,74 @@ export function IntegrationsView({ data, onRefresh }: { data: IntegrationsRespon
           </div>
         </Panel>
       ))}
+
+      <Panel
+        title="Capability registry"
+        subtitle="Versioned tool contracts adopted from real Synapse builds. A newly discovered tool starts disabled until an operator reviews it."
+        actions={
+          <Badge tone="neutral">
+            v{registry?.version ?? '—'} · {registry?.capabilities.length ?? 0} tools
+          </Badge>
+        }
+        flush
+      >
+        {!registry || registry.capabilities.length === 0 ? (
+          <div className="p-4">
+            <EmptyState
+              title="No adopted capabilities recorded."
+              hint="Build or refresh an integration to adopt its real tool list."
+            />
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[720px] text-left text-[11px]">
+              <thead className="border-b border-bone-100/10">
+                <tr className="label">
+                  <th className="px-4 py-2 font-medium">Capability</th>
+                  <th className="px-3 py-2 font-medium">Provenance</th>
+                  <th className="px-3 py-2 font-medium">Review</th>
+                  <th className="px-3 py-2 font-medium">Enabled</th>
+                  <th className="px-4 py-2 font-medium" />
+                </tr>
+              </thead>
+              <tbody>
+                {registry.capabilities.map((row) => (
+                  <tr key={`${row.registry_version}:${row.capability_id}`} className="border-b border-bone-100/[0.06] last:border-b-0">
+                    <td className="px-4 py-2">
+                      <div className="font-mono text-bone-200">{row.capability_id}</div>
+                      <div className="text-[10px] text-bone-500">{row.description || '—'}</div>
+                    </td>
+                    <td className="px-3 py-2">
+                      <Badge tone={row.provenance.includes('mcp') ? 'good' : 'warn'}>{row.provenance}</Badge>
+                    </td>
+                    <td className="px-3 py-2">
+                      <Badge tone={row.review_status === 'APPROVED' ? 'good' : 'warn'}>{row.review_status}</Badge>
+                    </td>
+                    <td className="px-3 py-2">
+                      <Badge tone={row.enabled ? 'good' : 'neutral'}>{row.enabled ? 'yes' : 'no'}</Badge>
+                    </td>
+                    <td className="px-4 py-2 text-right">
+                      <button
+                        type="button"
+                        onClick={() => review(row.capability_id, !row.enabled, row.registry_version)}
+                        disabled={!canReview || busy !== null}
+                        title={canReview ? undefined : 'Only an administrator or operations manager can review capabilities.'}
+                        className="btn btn-sm"
+                      >
+                        {busy === `review:${row.capability_id}`
+                          ? 'Saving…'
+                          : row.enabled
+                            ? 'Disable'
+                            : 'Enable'}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Panel>
 
       {output && (
         <Panel title="Last MCP result" actions={<Badge tone="neutral">raw</Badge>}>

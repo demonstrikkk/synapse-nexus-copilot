@@ -78,13 +78,18 @@ def _persist(resolution: Resolution, nexus_entity: str) -> None:
         return
     if not resolution.customer:
         return
+    # ``resolution.confidence`` describes the Dolibarr customer match. It must
+    # not be reused as evidence that a Gitea issue belongs to the customer.
+    # When issues are linked, only an exact customer-code label verifies the
+    # relationship; a title/body reference remains a candidate.
+    issue_link_verified = (not resolution.issues) or ("label_code" in resolution.method)
     resolution.mapping_id = repository.upsert_entity_mapping(
         nexus_entity=nexus_entity,
         dolibarr_ref=resolution.customer_id,
         gitea_ref=",".join(str(i.get("number")) for i in resolution.issues) or None,
         method=resolution.method,
         confidence=resolution.confidence,
-        verified=resolution.confidence >= 0.95,
+        verified=resolution.confidence >= 0.95 and issue_link_verified,
     )
 
 

@@ -27,10 +27,14 @@ commands, server ids, and the local fallback.
 | Synapse hosted MCP servers | **Implemented and verified** | Dolibarr `53aaa321-…` (9 tools), Gitea `6d230682-…` (5 tools), `transport=hosted` recorded in the control DB |
 | Hosted transport at runtime | **Implemented and verified** | investigation `INV-42692A47` returned 4 Dolibarr + 1 Gitea evidence rows with `provenance=synapse_hosted_mcp`, all `CURRENT` |
 | Dolibarr + Gitea REST clients | **Implemented and verified** | real HTTP against the installed vendors, not a protocol double |
-| Investigation workflows | **Implemented and verified** | fulfilment, support escalation, inventory replenishment |
-| Approval → execute → verify → receipt | **Implemented and verified** | Gitea comment 3/3 checks; Dolibarr supplier order 5/5 checks |
-| Enterprise console | **Implemented and verified** | production build served by the API, rendered in a headless browser |
-| Test suite | **Implemented and verified** | `pytest -q` → 67 passed |
+| Investigation workflows | **Implemented and verified** | fulfilment, support escalation, inventory replenishment, customer 360, deterministic blast radius |
+| Approval → execute → verify → receipt | **Implemented and verified** | stale-state rejection, atomic claim, separation of duties, product/price postconditions, `OUTCOME_UNKNOWN` reconcile; Gitea comment 3/3 checks, Dolibarr supplier order 5/5 checks |
+| Access control | **Implemented and verified** | backend auth middleware with an explicit public allowlist; single-use SSE stream tokens; demo seed off by default; live mode requires persistent secrets |
+| Synapse capability lifecycle | **Implemented and verified** | versioned registry, `--discover` adoption, `PENDING_REVIEW` gating, MCP session restart on refresh, strict reads with no direct fallback, and a registry review studio in the console |
+| Relationship graph | **Implemented and verified** | SQLite edges with source/target, method and `VERIFIED` / `PENDING` status; name mentions never become verified links |
+| Enterprise console | **Implemented and verified** | production build served by the API; investigation view shows coverage, freshness, verified links, registry version and blast radius; SSE uses a single-use stream token |
+| Test suite | **Implemented and verified** | `pytest -q` → 88 passed |
+| CI guard rails | **Implemented; workflow not yet observed on GitHub** | `.github/workflows/ci.yml` runs pytest, frontend build and `scripts/secret_scan.py`; the secret scan is clean locally |
 | Multi-model routing | **Implemented and verified** | Groq primary, SIE `DeepSeek-V4.1-Flash` fallback, SIE `bge-m3` semantic intent assist; `scripts/check_sie.py` passes against the live API |
 | End-to-end verifier | **Implemented and verified** | `scripts/verify_end_to_end.py` → 46/46 checks against the live stack |
 | Council pipeline (opt-in) | **Implemented and verified; not shown to beat the baseline** | `scripts/verify_council.py` → 26/26; measured at 13 model calls / 18k tokens / 39 s vs. 1 / 488 / 24 s for `v1`. See [docs/COUNCIL.md](docs/COUNCIL.md) |
@@ -230,13 +234,13 @@ The verifier uses a consistent copy of the control database (SQLite backup API),
 starts its own API on `:8010`, and cleans up the supplier order and issue comment
 it creates.
 
-Observed on 2026-12-04:
+Observed in this workspace (pytest and frontend build re-run 2026-12-04; the live verifier last ran against the earlier verified stack):
 
 | Command | Result |
 |---|---|
-| `pytest -q` | 47 passed |
-| `scripts\verify_end_to_end.py` | 46/46 checks passed |
-| `npm run build` (frontend) | 40 modules, CSS 36.06 kB, JS 236.75 kB |
+| `pytest -q` | 88 passed |
+| `scripts\verify_end_to_end.py` | 46/46 checks passed (previous live run; not re-run after the hardening pass) |
+| `npm run build` (frontend) | 41 modules, CSS 38.18 kB, JS 259.67 kB |
 
 The end-to-end run covers: vendor and adapter health, recorded hosted builds,
 hosted MCP provenance in evidence, monotonic replayable events, approval signing

@@ -6,6 +6,7 @@ Four reusable investigation capabilities run against live external records:
 2. ``inventory_procurement`` — what stock is at risk and what should be bought?
 3. ``customer_360`` — consolidated Dolibarr + Gitea customer profile.
 4. ``support_escalation`` — is a support issue connected to an order problem?
+5. ``blast_radius`` — which orders and customers are exposed by a named issue?
 
 The engine is bounded (tool-call, step and time limits), emits durable events,
 and produces findings that are explicitly classified as source facts, derived
@@ -16,6 +17,8 @@ limitation instead of inventing a value.
 from __future__ import annotations
 
 import json
+import logging
+import re
 import time
 import uuid
 from typing import Any, Awaitable, Callable, Dict, List, Optional
@@ -32,6 +35,8 @@ from ..intelligence.intent import IntentResult, classify
 from ..intelligence.llm import LLMClient
 from ..persistence import repository
 from .capabilities import CapabilityError, CapabilityRegistry, ToolResult
+
+LOGGER = logging.getLogger(__name__)
 
 Emit = Optional[Callable[[str, Dict[str, Any]], Awaitable[None]]]
 
@@ -53,6 +58,7 @@ class InvestigationEngine:
         registry: Optional[CapabilityRegistry] = None,
         limits: Optional[Limits] = None,
         semantic: Optional[Any] = None,
+        read_mode: str = "auto",
     ):
         from .capabilities import build_capabilities
 
@@ -60,14 +66,33 @@ class InvestigationEngine:
         self.gitea = gitea
         self.llm = llm
         self.semantic = semantic
+        self.read_mode = read_mode
         self.limits = limits or Limits()
         self.registry = registry or CapabilityRegistry(
             build_capabilities(dolibarr, gitea),
             timeout_seconds=min(25.0, self.limits.max_seconds),
             max_concurrent=self.limits.max_concurrent_calls,
         )
+        if read_mode == "strict_synapse":
+            # Strict mode must not even hold a direct-adapter capability: every
+            # read has to go through an approved Synapse tool.
+            self.registry.keep_only_mcp()
 
     # ------------------------------------------------------------------ public
+    def _resolution_clients(self) -> tuple[Any, Any]:
+        """Vendor-read objects used by entity resolution.
+
+        Strict mode uses the capability reader so every lookup goes through an
+        approved Synapse tool; every other mode keeps the direct adapter path.
+        """
+        if self.read_mode == "strict_synapse":
+            from .capabilities import CapabilityReader
+
+            reader = CapabilityReader(self.registry)
+            gitea = reader if self.registry.get("gitea.list_issues") else None
+            return reader, gitea
+        return self.dolibarr, self.gitea
+
     async def run(
         self,
         query: str,
@@ -99,6 +124,7 @@ class InvestigationEngine:
         self._begin(inv_id, query, state["started_at"])
         intent = classify(query, self.llm, investigation_id=inv_id, semantic=self.semantic)
         state["intent"] = intent.model_dump()
+        state["capability_registry_version"] = getattr(self.registry, "version", 0)
         await self._emit(inv_id, "intent.classified", intent.model_dump(), emit)
 
         if intent.requires_clarification or intent.intent == "unknown":
@@ -113,6 +139,8 @@ class InvestigationEngine:
                 "max_tool_calls": self.limits.max_tool_calls,
                 "max_seconds": self.limits.max_seconds,
                 "capabilities": self.registry.ids(),
+                "capability_registry_version": getattr(self.registry, "version", 0),
+                "read_mode": getattr(self, "read_mode", "auto"),
             },
             emit,
         )
@@ -126,6 +154,8 @@ class InvestigationEngine:
                 await self._customer_360(state, intent, emit)
             elif intent.intent == "support_escalation":
                 await self._support_escalation(state, intent, emit)
+            elif intent.intent == "blast_radius":
+                await self._blast_radius(state, intent, emit)
         except Exception as exc:  # never lose the partial evidence trail
             state["limitations"].append(f"Investigation stopped early: {exc}")
             await self._emit(inv_id, "investigation.failed", {"error": str(exc)}, emit)
@@ -160,6 +190,8 @@ class InvestigationEngine:
         sequence = len(state["steps"]) + 1
         started = time.perf_counter()
         await self._emit(inv_id, "tool.call_started", {"capability": capability_id, "arguments": arguments, "step": sequence}, emit)
+        capability = self.registry.get(capability_id)
+        attempted_provenance = capability.provenance if capability else "direct_adapter"
         try:
             result = await self.registry.invoke(capability_id, arguments)
         except (CapabilityError, Exception) as exc:
@@ -171,8 +203,12 @@ class InvestigationEngine:
                 record_type="unavailable",
                 source_record_id=json.dumps(arguments, default=str)[:200],
                 tool=capability_id,
-                observed={"error": str(exc)},
-                provenance="direct_adapter",
+                observed={
+                    "error": str(exc),
+                    "attempted_provenance": attempted_provenance,
+                    "attempted_capability": capability_id,
+                },
+                provenance=attempted_provenance,
                 retrieval_status=evidence_model.UNAVAILABLE,
                 fact_classification=evidence_model.SOURCE_FACT,
             )
@@ -286,16 +322,18 @@ class InvestigationEngine:
                     matched_order = row
                     break
             if matched_order and matched_order.get("customer_id"):
+                dolibarr_reader, gitea_reader = self._resolution_clients()
                 resolution = entity_resolution.resolve_customer(
-                    self.dolibarr, self.gitea, customer_id=str(matched_order["customer_id"])
+                    dolibarr_reader, gitea_reader, customer_id=str(matched_order["customer_id"])
                 )
                 if resolution.customer:
                     resolution.notes.append(f"Resolved from sales order {matched_order.get('ref')}.")
 
         if resolution is None:
+            dolibarr_reader, gitea_reader = self._resolution_clients()
             resolution = entity_resolution.resolve_customer(
-                self.dolibarr,
-                self.gitea,
+                dolibarr_reader,
+                gitea_reader,
                 name=entities.get("customer_name"),
                 email=entities.get("customer_email"),
                 code=entities.get("customer_code"),
@@ -404,20 +442,6 @@ class InvestigationEngine:
                     {"shortfall_lines": len(shortfalls)},
                 )
             )
-        for issue in open_issues[:3]:
-            state["correlations"].append(
-                {
-                    "correlation_id": f"COR-{uuid.uuid4().hex[:6].upper()}",
-                    "left_system": "dolibarr",
-                    "left_record": customer_id,
-                    "right_system": "gitea",
-                    "right_record": str(issue.get("number")),
-                    "method": resolution.method if resolution.confidence >= 0.95 else "reference:customer_name",
-                    "verified": resolution.confidence >= 0.95,
-                    "confidence": resolution.confidence,
-                }
-            )
-
         if open_issues:
             issue = (high_issues or open_issues)[0]
             state["recommendations"].append(
@@ -445,7 +469,7 @@ class InvestigationEngine:
             )
         elif shortfalls:
             shortfall = sorted(shortfalls, key=lambda row: row["gap"], reverse=True)[0]
-            supplier = self._supplier_for_product(shortfall["product_id"])
+            supplier = await self._supplier_for_product(shortfall["product_id"])
             if supplier:
                 state["recommendations"].append(
                     {
@@ -534,7 +558,7 @@ class InvestigationEngine:
         exposure = 0.0
         for row in low:
             qty = max(_num(row.get("reorder_level")) * 2 - _num(row.get("stock")), 1)
-            supplier = self._supplier_for_product(row.get("id"))
+            supplier = await self._supplier_for_product(row.get("id"))
             rate = (supplier or {}).get("buy_price") or _num(row.get("price"))
             exposure += qty * rate
 
@@ -578,13 +602,7 @@ class InvestigationEngine:
             top = sorted(low, key=lambda r: _num(r.get("stock")) - _num(r.get("reorder_level")))[0]
             product_ref = str(top.get("ref"))
             product_id = top.get("id")
-            supplier = self._supplier_for_product(product_id)
-            if supplier is None and suppliers:
-                supplier = {
-                    "supplier_id": suppliers[0].get("id"),
-                    "supplier_name": suppliers[0].get("name"),
-                    "buy_price": _num(top.get("price")),
-                }
+            supplier = await self._supplier_for_product(product_id)
             qty = max(_num(top.get("reorder_level")) * 2 - _num(top.get("stock")), 1)
             state["recommendations"].append(
                 {
@@ -626,7 +644,7 @@ class InvestigationEngine:
                 )
             else:
                 state["limitations"].append(
-                    f"{product_ref} is below reorder level but no supplier is linked to the product or available in Dolibarr."
+                    f"Stock exposure is confirmed for {product_ref}, but a draft supplier order cannot be prepared because no verified product-to-supplier relationship was found in Dolibarr."
                 )
 
         state["headline"] = f"Inventory and procurement exposure ({len(low)} low-stock products)"
@@ -639,9 +657,10 @@ class InvestigationEngine:
 
     async def _customer_360(self, state: Dict[str, Any], intent: IntentResult, emit: Emit) -> None:
         entities = intent.entities
+        dolibarr_reader, gitea_reader = self._resolution_clients()
         resolution = entity_resolution.resolve_customer(
-            self.dolibarr,
-            self.gitea,
+            dolibarr_reader,
+            gitea_reader,
             name=entities.get("customer_name"),
             email=entities.get("customer_email"),
             code=entities.get("customer_code"),
@@ -760,17 +779,53 @@ class InvestigationEngine:
                 result = await self._call(state, "gitea.get_issue", {"number": issue_number}, emit)
                 issue = result.data if result else None
         if issue is None:
+            customer_code = entities.get("customer_code")
+            customer_name = entities.get("customer_name")
+            customer_email = entities.get("customer_email")
+            # Resolve a named customer to its Dolibarr code so the Gitea label
+            # can be used as the filter. Never fall back to a global ranking.
+            if not customer_code and (customer_name or customer_email):
+                dolibarr_reader, gitea_reader = self._resolution_clients()
+                hint = entity_resolution.resolve_customer(
+                    dolibarr_reader,
+                    gitea_reader,
+                    name=customer_name,
+                    email=customer_email,
+                )
+                if hint.status == entity_resolution.RESOLVED and hint.customer_code:
+                    customer_code = hint.customer_code
+
             result = await self._call(state, "gitea.list_issues", {"state": "open", "limit": 50}, emit)
             candidates = _rows(result)
-            if entities.get("customer_code"):
-                needle = f"{CUSTOMER_LABEL_PREFIX}{entities['customer_code']}".lower()
+            filter_description = ""
+            if customer_code:
+                needle = f"{CUSTOMER_LABEL_PREFIX}{customer_code}".lower()
                 candidates = [
                     row
                     for row in candidates
                     if needle in [str(label).lower() for label in row.get("labels") or []]
                 ]
+                filter_description = f"label {CUSTOMER_LABEL_PREFIX}{customer_code}"
+            elif customer_name:
+                needle = _norm(customer_name)
+                candidates = [
+                    row
+                    for row in candidates
+                    if needle in _norm(row.get("title")) or needle in _norm(row.get("body"))
+                ]
+                filter_description = f"customer name '{customer_name}'"
+            else:
+                # No issue reference and no customer identity: refuse to pick a
+                # globally ranked issue that may belong to someone else.
+                candidates = []
+                filter_description = "no customer identity or issue reference"
+
             candidates.sort(key=lambda row: (_priority(row) == "high", str(row.get("updated_at", ""))), reverse=True)
             issue = candidates[0] if candidates else None
+            if issue is None:
+                state["limitations"].append(
+                    f"No open Gitea issue matched {filter_description}; the investigation did not attach findings to an unrelated issue."
+                )
 
         if not issue:
             state["status"] = "NEEDS_CLARIFICATION"
@@ -778,7 +833,8 @@ class InvestigationEngine:
             return
         state["issue"] = issue
 
-        resolution = entity_resolution.resolve_from_issue(self.dolibarr, self.gitea, issue)
+        dolibarr_reader, gitea_reader = self._resolution_clients()
+        resolution = entity_resolution.resolve_from_issue(dolibarr_reader, gitea_reader, issue)
         state["resolution"] = resolution.to_dict()
         await self._emit(state["investigation_id"], "entity.resolved", resolution.to_dict(), emit)
 
@@ -850,8 +906,8 @@ class InvestigationEngine:
         state["recommendations"].append(
             {
                 "recommendation_id": f"REC-{uuid.uuid4().hex[:6].upper()}",
-                "summary": f"Post the cross-system context on Gitea issue #{issue.get('number')} and escalate to the high-priority queue.",
-                "rationale": "Escalation keeps the issue visible to the responsible team while preserving the cross-system evidence.",
+                "summary": f"Add the investigation findings to Gitea issue #{issue.get('number')}.",
+                "rationale": "The findings belong on the existing engineering issue so the responsible team has the cross-system context. This action posts a comment; it does not change priority, labels, assignee or issue state.",
                 "risk": "LOW",
                 "evidence_ids": issue_evidence,
             }
@@ -864,18 +920,297 @@ class InvestigationEngine:
                 "target_record": str(issue.get("number")),
                 "parameters": {
                     "number": int(issue.get("number")),
-                    "body": self._action_note(state, "Support escalation investigation"),
+                    "body": self._action_note(state, "Support investigation findings"),
                 },
-                "rationale": f"Issue #{issue.get('number')} is unresolved and connected to Dolibarr order records.",
+                "rationale": f"Issue #{issue.get('number')} is unresolved and connected to Dolibarr order records; add the evidence trail as a comment.",
                 "requires_approval": True,
             }
         )
-        state["headline"] = f"Support escalation: issue #{issue.get('number')}"
+        state["headline"] = f"Support findings for issue #{issue.get('number')}"
         state["summary_facts"] = {
             "issue": issue.get("number"),
             "orders": len(orders),
             "shortfall_lines": len(shortfalls),
             "link_method": resolution.method,
+        }
+
+    # ---------------------------------------------------------- blast radius
+    async def _blast_radius(
+        self, state: Dict[str, Any], intent: IntentResult, emit: Emit
+    ) -> None:
+        """Deterministic business-to-engineering impact for one Gitea issue.
+
+        The chain is explicit and evidence-backed:
+
+        issue -> exact Dolibarr product reference -> open sales-order lines ->
+        exposed customers, units, value and promised dates.
+
+        A product is only linked when the issue contains the exact SKU as a
+        token (or an explicit ``product:<SKU>`` label). Name similarity is never
+        used, and an issue that names no product produces a stated gap instead
+        of an invented impact chain.
+        """
+        entities = intent.entities
+        issue_ref = entities.get("issue_ref")
+        if not issue_ref:
+            state["status"] = "NEEDS_CLARIFICATION"
+            state["clarification"] = {
+                "question": "Which Gitea issue should the blast-radius analysis use?",
+                "missing_information": ["issue number"],
+            }
+            return
+
+        issue_result = await self._call(
+            state, "gitea.get_issue", {"number": int(issue_ref)}, emit
+        )
+        if issue_result is None or not isinstance(issue_result.data, dict):
+            state["limitations"].append(
+                f"Issue #{issue_ref} could not be read, so no impact chain can be computed."
+            )
+            state["headline"] = f"Blast radius for issue #{issue_ref}"
+            return
+        issue = issue_result.data
+        issue_evidence = _evidence_for(state, "gitea.get_issue")
+
+        product_result = await self._call(
+            state, "dolibarr.list_products", {"limit": 100}, emit
+        )
+        products = _rows(product_result)
+        product_evidence = _evidence_for(state, "dolibarr.list_products")
+
+        labels = [str(label) for label in issue.get("labels") or []]
+        text = f"{issue.get('title') or ''}\n{issue.get('body') or ''}\n{' '.join(labels)}"
+        matched_products: List[Dict[str, Any]] = []
+        relationships: List[Dict[str, Any]] = []
+        for product in products:
+            ref = str(product.get("ref") or "").strip()
+            if not ref:
+                continue
+            labelled = any(label.strip().lower() == f"product:{ref}".lower() for label in labels)
+            mentioned = re.search(
+                rf"(?<![A-Za-z0-9_-]){re.escape(ref)}(?![A-Za-z0-9_-])", text, re.IGNORECASE
+            )
+            if not (labelled or mentioned):
+                continue
+            method = (
+                "gitea.issue_label+exact_product_ref"
+                if labelled
+                else "gitea.issue_text+exact_product_ref"
+            )
+            matched_products.append(product)
+            relationships.append(
+                {
+                    "source_system": "gitea",
+                    "source_object_type": "issue",
+                    "source_record_id": str(issue.get("number")),
+                    "target_system": "dolibarr",
+                    "target_object_type": "product",
+                    "target_record_id": str(product.get("id")),
+                    "target_ref": ref,
+                    "relationship_type": "affects",
+                    "match_method": method,
+                    "verification_status": "VERIFIED",
+                    "evidence": f"Exact product reference {ref}",
+                }
+            )
+            state["correlations"].append(
+                {
+                    "correlation_id": f"COR-{uuid.uuid4().hex[:6].upper()}",
+                    "left_system": "dolibarr",
+                    "left_record": str(product.get("id")),
+                    "right_system": "gitea",
+                    "right_record": str(issue.get("number")),
+                    "method": method,
+                    "classification": "verified",
+                    "verified": True,
+                    "confidence": 1.0,
+                    "evidence": f"Exact product reference {ref}",
+                }
+            )
+
+        state["blast_radius"] = {
+            "issue": str(issue.get("number")),
+            "issue_url": issue.get("url") or "",
+            "priority": _priority(issue),
+            "products": [
+                {"product_id": str(p.get("id")), "ref": p.get("ref"), "label": p.get("label")}
+                for p in matched_products
+            ],
+            "relationships": relationships,
+            "affected_orders": [],
+            "affected_customers": [],
+            "exposed_units": 0.0,
+            "exposed_value": 0.0,
+            "formula": "",
+            "score": 0.0,
+        }
+
+        if not matched_products:
+            state["findings"].append(
+                _finding(
+                    "relationship_gap",
+                    evidence_model.HYPOTHESIS,
+                    "MEDIUM",
+                    (
+                        f"Issue #{issue.get('number')} names no exact Dolibarr product reference, "
+                        "so no order impact can be attributed without an approved mapping."
+                    ),
+                    issue_evidence,
+                    0.2,
+                    {"matched_products": 0},
+                )
+            )
+            state["limitations"].append(
+                "No exact SKU was found in the issue. A name-based guess was refused; "
+                "maintain an explicit product mapping to analyze this issue."
+            )
+            state["headline"] = f"Blast radius for issue #{issue.get('number')}"
+            state["summary_facts"] = {
+                "issue": issue.get("number"),
+                "matched_products": 0,
+                "affected_orders": 0,
+                "affected_customers": 0,
+            }
+            return
+
+        matched_ids = {str(p.get("id")) for p in matched_products}
+        orders_result = await self._call(
+            state, "dolibarr.list_sales_orders", {"limit": 100}, emit
+        )
+        orders = _rows(orders_result)
+        open_orders = [
+            order
+            for order in orders
+            if str(order.get("status") or "").upper() not in {"CLOSED", "CANCELED", "CANCELLED"}
+        ]
+
+        affected_orders: List[Dict[str, Any]] = []
+        customers: Dict[str, str] = {}
+        exposed_units = 0.0
+        exposed_value = 0.0
+        order_evidence = list(_evidence_for(state, "dolibarr.list_sales_orders"))
+        for order in open_orders[:25]:
+            lines = order.get("lines") or []
+            detail = order
+            if not lines:
+                detail_result = await self._call(
+                    state,
+                    "dolibarr.get_sales_order",
+                    {"order_id": order.get("id")},
+                    emit,
+                    required=False,
+                )
+                if detail_result is None or not isinstance(detail_result.data, dict):
+                    continue
+                detail = detail_result.data
+                lines = detail.get("lines") or []
+                order_evidence.extend(_evidence_for(state, "dolibarr.get_sales_order"))
+            matched_lines = [
+                line for line in lines if str(line.get("product_id")) in matched_ids
+            ]
+            if not matched_lines:
+                continue
+            line_units = sum(_num(line.get("qty")) for line in matched_lines)
+            line_value = sum(
+                _num(line.get("total_ht"))
+                or _num(line.get("qty")) * _num(line.get("unit_price"))
+                for line in matched_lines
+            )
+            exposed_units += line_units
+            exposed_value += line_value
+            customer_key = str(order.get("customer_id") or order.get("customer_name") or "")
+            if customer_key:
+                customers[customer_key] = str(order.get("customer_name") or customer_key)
+            affected_orders.append(
+                {
+                    "order_id": str(order.get("id")),
+                    "ref": order.get("ref"),
+                    "customer_id": str(order.get("customer_id") or ""),
+                    "customer_name": order.get("customer_name"),
+                    "status": order.get("status"),
+                    "delivery_date": order.get("delivery_date") or order.get("date"),
+                    "exposed_units": round(line_units, 3),
+                    "exposed_value": round(line_value, 2),
+                    "products": [
+                        {
+                            "product_id": str(line.get("product_id")),
+                            "ref": line.get("product_ref"),
+                            "qty": _num(line.get("qty")),
+                        }
+                        for line in matched_lines
+                    ],
+                }
+            )
+
+        open_blocker = 1 if str(issue.get("state") or "").lower() == "open" else 0
+        high_priority = 1 if _priority(issue) == "high" else 0
+        score = round(
+            min(
+                1.0,
+                0.40 * open_blocker
+                + 0.30 * min(1.0, len(affected_orders) / 5.0)
+                + 0.20 * min(1.0, exposed_value / 10000.0)
+                + 0.10 * high_priority,
+            ),
+            3,
+        )
+        formula = (
+            "min(1, 0.40*open_blocker + 0.30*min(1, affected_orders/5) + "
+            "0.20*min(1, exposed_value/10000) + 0.10*high_priority)"
+        )
+        severity = "HIGH" if high_priority and affected_orders else ("MEDIUM" if affected_orders else "LOW")
+
+        state["blast_radius"].update(
+            {
+                "affected_orders": affected_orders,
+                "affected_customers": [
+                    {"customer_id": customer_id, "name": name}
+                    for customer_id, name in sorted(customers.items())
+                ],
+                "exposed_units": round(exposed_units, 3),
+                "exposed_value": round(exposed_value, 2),
+                "formula": formula,
+                "score": score,
+                "risk_breakdown": {
+                    "open_blocker": open_blocker,
+                    "affected_orders": len(affected_orders),
+                    "exposed_value": round(exposed_value, 2),
+                    "high_priority": high_priority,
+                },
+            }
+        )
+
+        state["findings"].append(
+            _finding(
+                "blast_radius",
+                evidence_model.DERIVED,
+                severity,
+                (
+                    f"Issue #{issue.get('number')} names {', '.join(sorted(str(p.get('ref')) for p in matched_products))}. "
+                    f"{len(affected_orders)} open order(s) across {len(customers)} customer(s) contain those products, "
+                    f"exposing {round(exposed_units, 3)} unit(s) and {round(exposed_value, 2)} in line value."
+                ),
+                issue_evidence + product_evidence + order_evidence,
+                score,
+                {
+                    "formula": formula,
+                    "open_blocker": open_blocker,
+                    "affected_orders": len(affected_orders),
+                    "affected_customers": len(customers),
+                    "exposed_units": round(exposed_units, 3),
+                    "exposed_value": round(exposed_value, 2),
+                    "high_priority": high_priority,
+                },
+            )
+        )
+        state["headline"] = f"Blast radius for issue #{issue.get('number')}"
+        state["summary_facts"] = {
+            "issue": issue.get("number"),
+            "matched_products": len(matched_products),
+            "affected_orders": len(affected_orders),
+            "affected_customers": len(customers),
+            "exposed_units": round(exposed_units, 3),
+            "exposed_value": round(exposed_value, 2),
         }
 
     # ------------------------------------------------------------------ helpers
@@ -935,25 +1270,46 @@ class InvestigationEngine:
         orders: List[Dict[str, Any]],
         issues: List[Dict[str, Any]],
     ) -> List[Dict[str, Any]]:
+        """Build issue-to-customer correlations from relationship evidence only.
+
+        ``resolution.confidence`` describes how sure we are about the Dolibarr
+        customer; it says nothing about a particular Gitea issue. Each issue is
+        therefore classified on its own evidence: an exact ``cust:<code>`` label
+        or a Dolibarr order reference is verified, a plain customer-name mention
+        is a candidate and must never be presented as verified.
+        """
         correlations: List[Dict[str, Any]] = []
         order_refs = {str(o.get("ref")) for o in orders if o.get("ref")}
         code = resolution.customer_code
+        name = resolution.customer_name
         for issue in issues:
             method = ""
+            classification = ""
             verified = False
             confidence = 0.0
+            evidence = ""
             labels = [str(label) for label in issue.get("labels") or []]
+            text = f"{issue.get('title') or ''} {issue.get('body') or ''}"
             if code and f"{CUSTOMER_LABEL_PREFIX}{code}" in labels:
                 method = "identity:gitea_label_customer_code"
+                classification = "verified"
                 verified = True
                 confidence = 1.0
+                evidence = f"Gitea issue carries label {CUSTOMER_LABEL_PREFIX}{code}"
             else:
-                text = f"{issue.get('title') or ''} {issue.get('body') or ''}"
-                referenced = [ref for ref in order_refs if ref and ref in text]
+                referenced = sorted(ref for ref in order_refs if ref and ref in text)
                 if referenced:
                     method = "reference:dolibarr_order_ref_in_issue"
+                    classification = "verified_reference"
                     verified = True
                     confidence = 0.9
+                    evidence = f"Issue text references Dolibarr order {', '.join(referenced)}"
+                elif name and _norm(name) in _norm(text):
+                    method = "text:customer_name_mentioned"
+                    classification = "candidate"
+                    verified = False
+                    confidence = 0.4
+                    evidence = f"Issue text mentions the customer name '{name}'"
             if not method:
                 continue
             correlations.append(
@@ -964,19 +1320,49 @@ class InvestigationEngine:
                     "right_system": "gitea",
                     "right_record": str(issue.get("number")),
                     "method": method,
+                    "classification": classification,
                     "verified": verified,
                     "confidence": confidence,
+                    "evidence": evidence,
                 }
             )
         return correlations
 
-    def _supplier_for_product(self, product_id: Any) -> Optional[Dict[str, Any]]:
+    async def _supplier_for_product(self, product_id: Any) -> Optional[Dict[str, Any]]:
         if product_id in (None, ""):
             return None
-        try:
-            suppliers = self.dolibarr.product_suppliers(product_id)
-        except DolibarrError:
+        suppliers: List[Dict[str, Any]] = []
+        capability_id = next(
+            (
+                candidate
+                for candidate in ("dolibarr.supplier_prices", "dolibarr.product_suppliers")
+                if self.registry.get(candidate)
+            ),
+            None,
+        )
+        if capability_id:
+            try:
+                result = await self.registry.invoke(capability_id, {"product_id": product_id})
+            except CapabilityError:
+                return None
+            rows = result.data
+            if isinstance(rows, dict):
+                rows = (
+                    rows.get("supplier_prices")
+                    or rows.get("prices")
+                    or rows.get("data")
+                    or []
+                )
+            suppliers = rows if isinstance(rows, list) else []
+        elif self.read_mode == "strict_synapse":
+            # No approved Synapse capability can answer this; stay truthful
+            # instead of reaching the vendor database directly.
             return None
+        else:
+            try:
+                suppliers = self.dolibarr.product_suppliers(product_id)
+            except DolibarrError:
+                return None
         for supplier in suppliers:
             if supplier.get("supplier_id"):
                 return supplier
@@ -1013,15 +1399,47 @@ class InvestigationEngine:
 
     def _build_result(self, state: Dict[str, Any], intent: IntentResult, *, elapsed_ms: float) -> Dict[str, Any]:
         evidence = state.get("evidence", [])
-        current = [
+        steps = state.get("steps", [])
+        correlations = state.get("correlations", [])
+
+        attempted = len(steps)
+        succeeded = [s for s in steps if s.get("status") == "SUCCEEDED"]
+        coverage = round(len(succeeded) / attempted, 3) if attempted else 0.0
+
+        # Only evidence that was actually retrieved and carries a usable
+        # freshness can support a confidence signal. UNKNOWN freshness is
+        # reported separately and never counted as support.
+        known_freshness = [
             e
             for e in evidence
             if e.get("retrieval_status") == evidence_model.CURRENT
-            and e.get("freshness") in {evidence_model.CURRENT, evidence_model.UNKNOWN}
+            and e.get("freshness") == evidence_model.CURRENT
         ]
-        verified_correlations = [c for c in state.get("correlations", []) if c.get("verified")]
+        unknown_freshness = [
+            e
+            for e in evidence
+            if e.get("retrieval_status") == evidence_model.CURRENT
+            and e.get("freshness") == evidence_model.UNKNOWN
+        ]
+        verified_correlations = [c for c in correlations if c.get("verified")]
+        verified_ratio = (
+            round(len(verified_correlations) / len(correlations), 3) if correlations else None
+        )
+        unresolved = len(state.get("limitations") or [])
+        if state.get("status") == "NEEDS_CLARIFICATION":
+            unresolved += 1
+
+        freshness_ratio = (len(known_freshness) / len(evidence)) if evidence else 0.0
         if evidence:
-            confidence = round(min(0.95, 0.35 + 0.05 * len(current) + 0.1 * len(verified_correlations)), 3)
+            confidence = round(
+                min(
+                    0.95,
+                    0.50 * coverage
+                    + 0.30 * freshness_ratio
+                    + 0.20 * (verified_ratio if verified_ratio is not None else 0.0),
+                ),
+                3,
+            )
         else:
             confidence = 0.0
 
@@ -1034,10 +1452,34 @@ class InvestigationEngine:
             "query": state["query"],
             "actor": state["actor"],
             "intent": intent.intent,
+            "capability_registry_version": state.get("capability_registry_version", getattr(self.registry, "version", 0)),
+            "read_mode": self.read_mode,
             "intent_detail": intent.model_dump(),
             "status": status,
             "confidence": confidence,
-            "confidence_meaning": "0.35 baseline + 0.05 per current evidence record + 0.10 per verified cross-system correlation, capped at 0.95; 0.0 when no evidence was retrieved.",
+            "confidence_meaning": (
+                "Uncalibrated heuristic retained for compatibility: 50% evidence coverage + "
+                "30% current-freshness evidence + 20% verified relationships. Evidence with "
+                "UNKNOWN freshness never contributes. Read evidence_coverage, "
+                "verified_relationships, freshness and unresolved_questions instead."
+            ),
+            "evidence_coverage": coverage,
+            "verified_relationships": {
+                "verified": len(verified_correlations),
+                "total": len(correlations),
+            },
+            "freshness": {
+                "current": len(known_freshness),
+                "unknown": len(unknown_freshness),
+                "unknown_sources": sorted(
+                    {str(e.get("source_system") or e.get("integration_id")) for e in unknown_freshness}
+                ),
+            },
+            "unresolved_questions": unresolved,
+            "answer_reliability": {
+                "status": "UNCALIBRATED",
+                "note": "Not yet benchmarked against a known evaluation set.",
+            },
             "headline": headline,
             "answer": answer,
             "narrative_source": narrative_source,
@@ -1045,6 +1487,7 @@ class InvestigationEngine:
             "clarification": state.get("clarification"),
             "findings": state.get("findings", []),
             "correlations": state.get("correlations", []),
+            "blast_radius": state.get("blast_radius"),
             "recommendations": state.get("recommendations", []),
             "proposed_actions": state.get("proposed_actions", []),
             "evidence": evidence,
@@ -1187,6 +1630,57 @@ class InvestigationEngine:
             )
         conn.commit()
         conn.close()
+        self._persist_relationships(inv_id, result)
+
+    def _persist_relationships(self, inv_id: str, result: Dict[str, Any]) -> None:
+        """Record the explicit edges an investigation actually justified.
+
+        Verified correlations and verified blast-radius links are the only rows
+        written as VERIFIED. Name mentions remain PENDING candidates, which is
+        what prevents a later reader from treating a suggestion as a fact.
+        """
+        for correlation in result.get("correlations") or []:
+            left_system = str(correlation.get("left_system") or "dolibarr")
+            right_system = str(correlation.get("right_system") or "gitea")
+            if not (correlation.get("left_record") and correlation.get("right_record")):
+                continue
+            try:
+                repository.upsert_relationship(
+                    source_system=left_system,
+                    source_object_type="customer" if left_system == "dolibarr" else "issue",
+                    source_record_id=str(correlation["left_record"]),
+                    target_system=right_system,
+                    target_object_type="issue" if right_system == "gitea" else "customer",
+                    target_record_id=str(correlation["right_record"]),
+                    relationship_type="relates_to",
+                    match_method=str(correlation.get("method") or "unknown"),
+                    verification_status="VERIFIED" if correlation.get("verified") else "PENDING",
+                    evidence=str(correlation.get("evidence") or ""),
+                    investigation_id=inv_id,
+                )
+            except Exception:  # never fail a completed investigation on graph bookkeeping
+                LOGGER.exception("Could not persist relationship for %s", inv_id)
+
+        radius = result.get("blast_radius") or {}
+        for relationship in radius.get("relationships") or []:
+            try:
+                repository.upsert_relationship(
+                    source_system=str(relationship["source_system"]),
+                    source_object_type=str(relationship["source_object_type"]),
+                    source_record_id=str(relationship["source_record_id"]),
+                    target_system=str(relationship["target_system"]),
+                    target_object_type=str(relationship["target_object_type"]),
+                    target_record_id=str(relationship["target_record_id"]),
+                    relationship_type=str(relationship.get("relationship_type") or "relates_to"),
+                    match_method=str(relationship.get("match_method") or ""),
+                    verification_status="VERIFIED"
+                    if str(relationship.get("verification_status")).upper() == "VERIFIED"
+                    else "PENDING",
+                    evidence=str(relationship.get("evidence") or ""),
+                    investigation_id=inv_id,
+                )
+            except Exception:
+                LOGGER.exception("Could not persist blast-radius relationship for %s", inv_id)
 
 
 # --------------------------------------------------------------------- helpers

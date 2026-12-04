@@ -93,11 +93,29 @@ def _login(orch_url: str, username: str, password: str) -> str:
     return r.json()["access_token"]
 
 
+def _auth(orch_url: str) -> dict:
+    return {"Authorization": f"Bearer {_login(orch_url, 'maya.lin', 'ops-manager-2026')}"}
+
+
+def _stream_token(orch_url: str) -> str:
+    token = _login(orch_url, "maya.lin", "ops-manager-2026")
+    r = httpx.post(
+        f"{orch_url}/api/auth/stream-token",
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=5.0,
+    )
+    assert r.status_code == 200, r.text
+    return r.json()["stream_token"]
+
+
 def test_live_sse_streaming_and_persistent_mcp_sessions(live_stack):
     with httpx.stream(
         "GET",
         f"{live_stack['orch_url']}/api/agent/stream",
-        params={"query": "Which customers are affected by delayed shipments, and have they raised a support ticket?"},
+        params={
+            "query": "Which customers are affected by delayed shipments, and have they raised a support ticket?",
+            "stream_token": _stream_token(live_stack["orch_url"]),
+        },
         timeout=25.0,
     ) as resp:
         assert resp.status_code == 200
@@ -116,13 +134,17 @@ def test_live_sse_streaming_and_persistent_mcp_sessions(live_stack):
     assert all(ev["provenance"] == "mcp_stdio_tool" for ev in final["evidence"])
 
     # Second call should reuse persistent MCP sessions
+    headers = _auth(live_stack["orch_url"])
     r2 = httpx.post(
         f"{live_stack['orch_url']}/api/agent/query",
         json={"query": "Check Customer 360 for CUST-101"},
+        headers=headers,
         timeout=15.0,
     )
     assert r2.status_code == 200
-    circuits = httpx.get(f"{live_stack['orch_url']}/api/mcp/circuits", timeout=5.0).json()["circuits"]
+    circuits = httpx.get(
+        f"{live_stack['orch_url']}/api/mcp/circuits", headers=headers, timeout=5.0
+    ).json()["circuits"]
     assert any(c["session_reuses"] >= 1 for c in circuits)
 
 
@@ -130,6 +152,7 @@ def test_jwt_auth_rbac_hmac_approval_and_post_verification(live_stack):
     r1 = httpx.post(
         f"{live_stack['orch_url']}/api/agent/query",
         json={"query": "Resolve delayed shipment SHP-9042: escalate open tickets and issue SLA credits"},
+        headers=_auth(live_stack["orch_url"]),
         timeout=20.0,
     )
     apr = r1.json()["pending_approval"]
@@ -177,6 +200,7 @@ def test_hmac_signature_tampering_and_mutation_boundary_idempotency(live_stack):
     r1 = httpx.post(
         f"{live_stack['orch_url']}/api/agent/query",
         json={"query": "Find items running low on stock and draft a supplier reorder plan"},
+        headers=_auth(live_stack["orch_url"]),
         timeout=15.0,
     )
     apr_id = r1.json()["pending_approval"]["approval_id"]
@@ -218,6 +242,7 @@ def test_n15_benchmark_and_vite_bundle(live_stack):
     bench = httpx.post(
         f"{live_stack['orch_url']}/api/benchmark/compare",
         json={"shipment_id": "SHP-9042"},
+        headers=_auth(live_stack["orch_url"]),
         timeout=45.0,
     )
     assert bench.status_code == 200
@@ -234,7 +259,11 @@ def test_n15_benchmark_and_vite_bundle(live_stack):
 
 
 def test_multi_agent_coordination_and_automation_sweep(live_stack):
-    ma = httpx.post(f"{live_stack['orch_url']}/api/multi-agent/coordinate", timeout=20.0)
+    ma = httpx.post(
+        f"{live_stack['orch_url']}/api/multi-agent/coordinate",
+        headers=_auth(live_stack["orch_url"]),
+        timeout=20.0,
+    )
     assert ma.status_code == 200
     m_data = ma.json()
     assert len(m_data["agents"]) == 3
@@ -260,6 +289,7 @@ def test_expired_approval_is_rejected_and_swept(live_stack):
     r1 = httpx.post(
         f"{live_stack['orch_url']}/api/agent/query",
         json={"query": "Resolve delayed shipment SHP-9042: escalate open tickets and issue SLA credits"},
+        headers=_auth(live_stack["orch_url"]),
         timeout=20.0,
     )
     apr_id = r1.json()["pending_approval"]["approval_id"]
@@ -298,6 +328,7 @@ def test_degraded_mode_when_support_desk_unavailable(live_stack):
     r = httpx.post(
         f"{live_stack['orch_url']}/api/agent/query",
         json={"query": "Which customers are affected by delayed shipments, and have they raised a support ticket?"},
+        headers=_auth(live_stack["orch_url"]),
         timeout=25.0,
     )
     assert r.status_code == 200

@@ -462,6 +462,7 @@ class DolibarrClient:
             "status_code": code,
             "status": SUPPLIER_ORDER_STATUS.get(code, f"UNKNOWN({code})"),
             "total_ht": _float(row.get("total_ht")),
+            "note": row.get("note_private") or row.get("note_public") or "",
             "date": _iso(row.get("date_commande") or row.get("datec")),
             "updated_at": _iso(row.get("date_modification") or row.get("tms")),
         }

@@ -405,7 +405,11 @@ export default function App() {
             {nav === 'executions' && <ExecutionsView executions={executions} receipts={receipts} />}
             {nav === 'customers' && <CustomerView onInvestigate={investigate} />}
             {nav === 'integrations' && (
-              <IntegrationsView data={integrations} onRefresh={() => api.integrations().then(setIntegrations)} />
+              <IntegrationsView
+                data={integrations}
+                operator={operator}
+                onRefresh={() => api.integrations().then(setIntegrations)}
+              />
             )}
             {nav === 'observability' && <ObservabilityView data={observability} />}
           </div>

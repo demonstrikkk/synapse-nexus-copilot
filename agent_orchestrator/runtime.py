@@ -7,9 +7,7 @@ configured.
 from __future__ import annotations
 
 import re
-import secrets
 import threading
-import warnings
 from typing import Any, Dict, Optional
 
 from .config import (
@@ -21,6 +19,7 @@ from .config import (
     require_gitea_read,
     require_gitea_write,
 )
+from . import auth
 from .governance.approval import ApprovalService, ExecutionEngine
 from .integrations.dolibarr_client import DolibarrClient, DolibarrError
 from .integrations.gitea_client import GiteaClient, GiteaError
@@ -41,15 +40,8 @@ class Runtime:
         self._registry: Optional[CapabilityRegistry] = None
         self._council: Any = None
         self._lock = threading.Lock()
-        if self.settings.approval_secret:
-            self._approval_secret = self.settings.approval_secret
-        else:
-            self._approval_secret = secrets.token_urlsafe(32)
-            warnings.warn(
-                "SYNAPSE_APPROVAL_SECRET is not set; using an ephemeral process secret. "
-                "Approvals will not survive a restart. Set the variable for any real deployment.",
-                RuntimeWarning,
-            )
+        # Sign approvals with the same centrally managed secret the API uses.
+        self._approval_secret = auth.approval_secret()
 
     # ------------------------------------------------------------------ clients
     def dolibarr_read(self) -> DolibarrClient:
@@ -97,15 +89,124 @@ class Runtime:
     # -------------------------------------------------------------- orchestration
     def registry(self) -> CapabilityRegistry:
         if self._registry is None:
+            version = self._ensure_registry_version()
             direct = build_capabilities(self.dolibarr_read(), self.gitea_read())
             registry = CapabilityRegistry(
                 direct,
                 timeout_seconds=min(25.0, self.settings.limits.max_seconds),
                 max_concurrent=self.settings.limits.max_concurrent_calls,
+                version=version,
             )
-            self._overlay_mcp_capabilities(registry)
+            if version > 0:
+                self._register_adopted_capabilities(registry, version)
+            else:
+                # No adoption record yet: fall back to the latest verified build
+                # so MCP still takes precedence over the direct adapter.
+                self._overlay_latest_build(registry)
+            if self.settings.investigation_mode == "strict_synapse":
+                # Strict mode is truthful: only Synapse-generated capabilities
+                # remain. Missing tools block the investigation instead of
+                # silently reaching the vendor API directly.
+                registry.keep_only_mcp()
             self._registry = registry
         return self._registry
+
+    def invalidate_registry(self) -> None:
+        """Drop the cached registry after a build/refresh/review changed it."""
+        self._registry = None
+
+    def _ensure_registry_version(self) -> int:
+        version = repository.get_active_registry_version()
+        if version > 0:
+            return version
+        for integration_id in ("dolibarr", "gitea"):
+            latest = repository.get_latest_build(integration_id)
+            if not latest or latest.get("status") != "SUCCEEDED":
+                continue
+            tools = repository.list_generated_tools(latest["build_id"])
+            if not tools:
+                continue
+            from .orchestration.capabilities import known_capability_ids
+
+            provenance = "synapse_hosted_mcp" if latest.get("transport") == "hosted" else "mcp_stdio_tool"
+            repository.adopt_capabilities(
+                integration_id=integration_id,
+                build_id=latest["build_id"],
+                tools=tools,
+                provenance=provenance,
+                known_capability_ids=known_capability_ids(),
+            )
+        return repository.get_active_registry_version()
+
+    def _register_adopted_capabilities(self, registry: CapabilityRegistry, version: int) -> None:
+        """Register every enabled capability from the active registry version."""
+        from .integrations.mcp_hub import get_hub
+        from .orchestration.capabilities import Capability, build_mcp_capability
+
+        for row in repository.list_capability_registry(version):
+            if not row["enabled"]:
+                continue
+            if row["provenance"] not in {"synapse_hosted_mcp", "mcp_stdio_tool"}:
+                continue
+            spec = self.mcp_server_spec(row["integration_id"])
+            if spec is None:
+                continue
+            capability_id = row["capability_id"]
+            base = registry.get(capability_id)
+            if base is None:
+                base = Capability(
+                    id=capability_id,
+                    system=row["integration_id"],
+                    title=row["tool_name"],
+                    description=row["description"] or f"Synapse-discovered tool {row['tool_name']}",
+                    input_schema=row["input_schema"] or {},
+                    handler=lambda **_: None,
+                    record_type="Record",
+                )
+            registry.register(
+                build_mcp_capability(
+                    base,
+                    row["tool_name"],
+                    spec,
+                    get_hub,
+                    tool_schema=row["input_schema"] or {},
+                )
+            )
+
+    def _overlay_latest_build(self, registry: CapabilityRegistry) -> None:
+        """Legacy fallback: overlay tools from the latest verified build."""
+        from .integrations.mcp_hub import get_hub
+        from .orchestration.capabilities import build_mcp_capability
+
+        for integration_id in ("dolibarr", "gitea"):
+            latest = repository.get_latest_build(integration_id)
+            if not latest or latest.get("status") != "SUCCEEDED":
+                continue
+            spec = self.mcp_server_spec(integration_id)
+            if spec is None:
+                continue
+            tools = repository.list_generated_tools(latest["build_id"])
+            tool_schemas = {tool["name"]: tool.get("inputSchema") or {} for tool in tools}
+            if not tool_schemas:
+                continue
+            for capability_id in registry.ids():
+                if not capability_id.startswith(f"{integration_id}."):
+                    continue
+                tool_name = capability_id.split(".", 1)[1]
+                if tool_name not in tool_schemas:
+                    continue
+                base = registry.get(capability_id)
+                if base is None:
+                    continue
+                registry.register(
+                    build_mcp_capability(
+                        base,
+                        tool_name,
+                        spec,
+                        get_hub,
+                        tool_schema=tool_schemas.get(tool_name),
+                    )
+                )
 
     def mcp_server_spec(self, integration_id: str):
         """Resolve the Synapse MCP server that should serve this integration.
@@ -151,48 +252,6 @@ class Runtime:
                 return MCPServerSpec.local(path, {"ENDPOINT_BASE_URL": adapter_url})
         return None
 
-    def _overlay_mcp_capabilities(self, registry: CapabilityRegistry) -> None:
-        """Prefer the real Synapse MCP server over direct adapter calls.
-
-        A capability is only replaced when a successful build recorded that exact
-        tool and a usable server (hosted or local) resolves. If the MCP call
-        fails at runtime it raises, so the investigation records UNAVAILABLE
-        evidence rather than silently falling back.
-        """
-        from .integrations.mcp_hub import get_hub
-        from .orchestration.capabilities import build_mcp_capability
-
-        for integration_id in ("dolibarr", "gitea"):
-            latest = repository.get_latest_build(integration_id)
-            if not latest or latest.get("status") != "SUCCEEDED":
-                continue
-            spec = self.mcp_server_spec(integration_id)
-            if spec is None:
-                continue
-            tools = repository.list_generated_tools(latest["build_id"])
-            tool_schemas = {tool["name"]: tool.get("inputSchema") or {} for tool in tools}
-            tool_names = set(tool_schemas)
-            if not tool_names:
-                continue
-            for capability_id in registry.ids():
-                if not capability_id.startswith(f"{integration_id}."):
-                    continue
-                tool_name = capability_id.split(".", 1)[1]
-                if tool_name not in tool_names:
-                    continue
-                base = registry.get(capability_id)
-                if base is None:
-                    continue
-                registry.register(
-                    build_mcp_capability(
-                        base,
-                        tool_name,
-                        spec,
-                        get_hub,
-                        tool_schema=tool_schemas.get(tool_name),
-                    )
-                )
-
     def investigation_engine(self) -> InvestigationEngine:
         return InvestigationEngine(
             self.dolibarr_read(),
@@ -201,6 +260,7 @@ class Runtime:
             registry=self.registry(),
             limits=self.settings.limits,
             semantic=self.semantic(),
+            read_mode=self.settings.investigation_mode,
         )
 
     def council(self):
@@ -335,6 +395,8 @@ class Runtime:
             }
         return {
             "status": "AVAILABLE" if diagnostics.get("available") else "ERROR",
+            "investigation_mode": self.settings.investigation_mode,
+            "registry_version": repository.get_active_registry_version(),
             **diagnostics,
             "quota": _cached_synapse_quota(cli),
             "mcp": {

@@ -40,12 +40,18 @@ Status vocabulary:
 | 2. Genuine Synapse build | IMPLEMENTED AND VERIFIED | Hosted builds `BLD-27B6BF18BB` (Dolibarr, 9 tools) and `BLD-D2BE9E6C2D` (Gitea, 5 tools), both `SUCCEEDED`, recorded in `synapse_builds` with `transport=hosted` and the server ids |
 | 3. MCP servers over stdio | IMPLEMENTED AND VERIFIED | Hosted servers reached through `@2ndbrainlabs-ai/synapse-mcp`; provenance `synapse_hosted_mcp` observed in live investigation evidence. Local generated servers also verified with provenance `mcp_stdio_tool` |
 | 4. Governed execution | IMPLEMENTED AND VERIFIED | Gitea comment and Dolibarr supplier order: proposal → signature → RBAC → execute → re-fetch → postconditions → receipt |
-| 5. Investigation workflows | IMPLEMENTED AND VERIFIED | `fulfilment`, `support_escalation`, `inventory`, `customer_360` |
-| 6. Frontend console | IMPLEMENTED AND VERIFIED | production build (41 modules, 252.49 kB JS / 38.02 kB CSS) served by the API and rendered in a headless browser |
-| 7. Test suite | IMPLEMENTED AND VERIFIED | `pytest -q` → **67 passed** |
-| 8. End-to-end verification | IMPLEMENTED AND VERIFIED | `scripts/verify_end_to_end.py` against the live stack → **46/46 checks passed**; `scripts/verify_council.py` → **26/26** |
-| 9. Live vendor instances | IMPLEMENTED AND VERIFIED | Dolibarr 24.0.3 and Gitea 28.4.0 installed, seeded, and read/written through the product |
+| 5. Investigation workflows | IMPLEMENTED AND VERIFIED | `fulfilment`, `support_escalation`, `inventory`, `customer_360`, and deterministic `blast_radius`; tests cover exact-SKU linkage and refusal to guess from a name |
+| 6. Frontend console | IMPLEMENTED AND VERIFIED | production build (41 modules, 259.67 kB JS / 38.18 kB CSS) served by the API; investigation view renders coverage, freshness, verified links, registry version and blast radius; Integrations view hosts the capability registry/review studio; SSE uses a minted single-use stream token |
+| 7. Test suite | IMPLEMENTED AND VERIFIED | `pytest -q` → **88 passed, 4 warnings** (observed 2026-12-04) |
+| 8. End-to-end verification | IMPLEMENTED BUT NOT VERIFIED IN THIS PASS | the live stack was not running locally during this pass; re-run `scripts/verify_end_to_end.py` → previously 46/46, and `scripts/verify_council.py` → previously 26/26 |
+| 9. Live vendor instances | IMPLEMENTED BUT NOT VERIFIED IN THIS PASS | Dolibarr 24.0.3 and Gitea 28.4.0 remain the pinned targets; their containers/processes were stopped when this pass ran |
 | 10. Multi-model routing | IMPLEMENTED AND VERIFIED | `scripts/check_sie.py` → models, 1024-dim encode, chat completion, semantic intent assist |
+| 11. P0 access control | IMPLEMENTED AND VERIFIED | global auth middleware with an explicit public allowlist; SSE requires a short-lived single-use stream token; demo seed defaults off; live mode refuses to start without persistent JWT/approval secrets; tests cover 401/403 |
+| 12. P0 governed execution | IMPLEMENTED AND VERIFIED | stale-state rejection, atomic claim, separation of duties, complete product-ID/unit-price postconditions, `OUTCOME_UNKNOWN` and reconciliation; adversarial tests pass |
+| 13. P0 investigation integrity | IMPLEMENTED AND VERIFIED | no supplier fallback, name mentions stay candidates, failed calls keep attempted transport, confidence is decomposed into coverage/freshness/verified links |
+| 14. P1 Synapse capability lifecycle | IMPLEMENTED AND VERIFIED | versioned registry, adoption after build, new tools `PENDING_REVIEW` until reviewed, MCP session restart on refresh, strict mode strips direct capabilities; `tests/test_v4_capability_adoption.py` |
+| 15. P2 relationship graph | IMPLEMENTED AND VERIFIED | SQLite `relationships` table (schema v9) with source/target, method, verification status and last-verified time; investigations persist verified edges and keep candidates `PENDING`; `GET /api/nexus/relationships` |
+| 16. CI guard rails | IMPLEMENTED AND VERIFIED LOCALLY | `.github/workflows/ci.yml` runs pytest + frontend build + secret scan; `python scripts/secret_scan.py` → clean locally |
 
 ## Live vendors
 
@@ -110,13 +116,37 @@ persisted transcript, at roughly 13× the model calls and 2.5× the wall time of
 baseline. It is exposed so the trade-off can be measured, not because it is
 automatically better.
 
+## Hardening added after the source audit
+
+| Area | Status | Evidence |
+|---|---|---|
+| Backend auth on every sensitive route | IMPLEMENTED AND VERIFIED | global middleware rejects missing/invalid Bearer tokens; only `/`, `/console`, `/api/auth/login`, `/api/auth/stream-token`, `/api/health`, `/health`, `/favicon.ico` and static/docs prefixes are public |
+| SSE token separation | IMPLEMENTED AND VERIFIED | `/api/auth/stream-token` mints a 60-second, single-use token; the stream rejects a long-lived JWT query parameter |
+| Secret configuration | IMPLEMENTED AND VERIFIED | `auth.get_settings()` loads one config; live mode raises when `SYNAPSE_JWT_SECRET` or `SYNAPSE_APPROVAL_SECRET` is absent; API and runtime sign with the same bytes |
+| Demo seeding | IMPLEMENTED AND VERIFIED | `NEXUS_DEMO_SEED=false` is the default; demo users are only created when explicitly enabled in a non-live environment; a bootstrap admin must change the first password |
+| Approval freshness | IMPLEMENTED AND VERIFIED | approval re-fetches the target before mutation and returns `STALE_APPROVAL` if the signed pre-state no longer matches |
+| Approval claim / double execution | IMPLEMENTED AND VERIFIED | `PENDING_APPROVAL → EXECUTION_CLAIMED` CAS; concurrent decisions produce exactly one execution |
+| Separation of duties | IMPLEMENTED AND VERIFIED | approver cannot be the requester for governed mutating actions (`NEXUS_SOD_ACTIONS`) |
+| Full postcondition | IMPLEMENTED AND VERIFIED | supplier-order receipt compares product IDs, quantities and unit prices, not just counts |
+| Unknown outcome | IMPLEMENTED AND VERIFIED | transport/response failures after a mutation become `OUTCOME_UNKNOWN` with a reconciliation marker; a retry reconciles rather than blindly re-creating |
+| Strict Synapse reads | IMPLEMENTED AND VERIFIED | `NEXUS_MODE=live` defaults to `strict_synapse`; every investigation read goes through an approved MCP capability, and direct adapters are stripped from the registry |
+| Capability adoption | IMPLEMENTED AND VERIFIED | build success and MCP readiness are separate; refresh restarts the persistent MCP session, adopts the new tool list and invalidates the registry; new tools stay disabled until reviewed |
+| Relationship verification | IMPLEMENTED AND VERIFIED | exact SKU / explicit reference produces `VERIFIED`; a customer-name mention is stored as `PENDING` and never counted as verified |
+| Blast radius | IMPLEMENTED AND VERIFIED | issue → exact product → open order lines → customers/units/value with a published formula; no name-based product guessing |
+
 ## Old sandbox
 
 `services/orders_erp` and `services/support_desk` remain in the tree so the legacy
 tests keep passing, but they are off the product path: `run.py` only starts them
 when `NEXUS_SANDBOX=1`, and the console never presents them as the integrated
-systems. The legacy `/api/agent/*` routes are still mounted for the same reason.
-The retired ERPNext/Zammad adapters and clients live in `archive/legacy_vendors/`.
+systems. The legacy `/api/agent/*` and legacy discovery/config-export routes now
+return `404` unless `NEXUS_LEGACY_SANDBOX=true`. The retired ERPNext/Zammad
+adapters and clients live in `archive/legacy_vendors/`.
+
+`scripts/demo_discover.ps1` now copies the real Dolibarr adapter, adds a new
+endpoint, rebuilds with `synapse build --discover`, and prints the Nexus
+adoption path (build → MCP refresh → `PENDING_REVIEW` → review) instead of the
+retired Orders ERP example.
 
 ## Rejected artefact
 
@@ -128,6 +158,8 @@ verified against a live system. The product path is the **auto** track only.
 
 | Gap | Status | Notes |
 |---|---|---|
+| Live end-to-end verifier after the hardening pass | BLOCKED BY ENVIRONMENT IN THIS PASS | Dolibarr/Gitea were not running locally, so the previously observed 46/46 was not re-executed; start the pinned vendors and run `scripts/verify_end_to_end.py` |
+| CI workflow observed on GitHub | IMPLEMENTED BUT NOT VERIFIED REMOTELY | `.github/workflows/ci.yml` exists and the same commands pass locally; the workflow itself has not been observed running on GitHub |
 | Full click-through browser suite | PARTIALLY IMPLEMENTED | the built console is rendered and asserted in a headless browser (Edge `--dump-dom`); Playwright is not installed, so there is no scripted multi-step click-through |
 | Hosted build from a remote machine | BLOCKED BY EXTERNAL DEPENDENCY | the hosted runner must reach the adapter. It reaches `127.0.0.1` from this machine; a remote deployment needs a public adapter URL |
 | Seed credentials shown on the sign-in screen | IMPLEMENTED, DEMO-ONLY | remove before any real deployment |

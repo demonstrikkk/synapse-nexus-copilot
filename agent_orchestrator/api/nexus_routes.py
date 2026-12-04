@@ -13,11 +13,11 @@ import time
 from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from ..auth import decode_and_verify_jwt, require_authenticated_user
+from ..auth import require_authenticated_user
 from ..config import ConfigError, get_settings
 from ..control_db import get_conn, record_audit, utc_now
 from ..evidence.model import load_evidence
@@ -25,6 +25,7 @@ from ..governance.approval import ApprovalError, SUPPORTED_ACTIONS
 from ..integrations.mcp_hub import MCPHubError, get_hub
 from ..integrations.synapse_cli import SynapseCLI, SynapseCLIError
 from ..intelligence import entity_resolution
+from ..orchestration.capabilities import CapabilityError, CapabilityReader
 from ..persistence import repository
 from ..runtime import get_runtime
 
@@ -65,6 +66,11 @@ class ToolCallRequest(BaseModel):
 class BenchmarkRequest(BaseModel):
     capability: str = "dolibarr.list_customers"
     arguments: Dict[str, Any] = Field(default_factory=lambda: {"search": "a", "limit": 5})
+
+
+class CapabilityReviewRequest(BaseModel):
+    enabled: bool
+    version: Optional[int] = None
 
 
 # --------------------------------------------------------------------- helpers
@@ -135,13 +141,92 @@ def status() -> Dict[str, Any]:
 @router.get("/capabilities")
 def capabilities() -> Dict[str, Any]:
     rt = _runtime()
-    missing = get_settings().missing_live_requirements()
+    settings = get_settings()
+    missing = settings.missing_live_requirements()
     if missing:
-        return {"status": "BLOCKED", "missing": missing, "capabilities": []}
+        return {
+            "status": "BLOCKED",
+            "missing": missing,
+            "investigation_mode": settings.investigation_mode,
+            "capabilities": [],
+        }
     try:
-        return {"status": "READY", "capabilities": rt.registry().descriptors()}
+        registry = rt.registry()
+        return {
+            "status": "READY",
+            "investigation_mode": settings.investigation_mode,
+            "registry_version": registry.version,
+            "mcp_backed": registry.mcp_backed,
+            "direct_backed": registry.direct_backed,
+            "capabilities": registry.descriptors(),
+        }
     except ConfigError as exc:
-        return {"status": "BLOCKED", "missing": [str(exc)], "capabilities": []}
+        return {
+            "status": "BLOCKED",
+            "missing": [str(exc)],
+            "investigation_mode": settings.investigation_mode,
+            "capabilities": [],
+        }
+
+
+@router.get("/capabilities/registry")
+def capability_registry(version: Optional[int] = None) -> Dict[str, Any]:
+    active = repository.get_active_registry_version()
+    resolved = version or active
+    return {
+        "active_version": active,
+        "version": resolved,
+        "versions": repository.list_registry_versions(),
+        "capabilities": repository.list_capability_registry(resolved),
+    }
+
+
+@router.get("/relationships")
+def relationships(
+    investigation_id: Optional[str] = None,
+    verification_status: Optional[str] = None,
+    limit: int = 100,
+) -> Dict[str, Any]:
+    return {
+        "summary": repository.relationship_summary(),
+        "relationships": repository.list_relationships(
+            investigation_id=investigation_id,
+            verification_status=verification_status,
+            limit=limit,
+        ),
+    }
+
+
+@router.post("/capabilities/{capability_id}/review")
+def review_capability(
+    capability_id: str,
+    req: CapabilityReviewRequest,
+    user: Dict[str, Any] = Depends(require_authenticated_user),
+) -> Dict[str, Any]:
+    if user["role"] not in {"admin", "operations_manager"}:
+        raise HTTPException(
+            status_code=403,
+            detail="Only an administrator or operations manager can review a discovered capability.",
+        )
+    try:
+        updated = repository.set_capability_review(
+            capability_id,
+            enabled=req.enabled,
+            reviewer=user["username"],
+            version=req.version,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    _runtime().invalidate_registry()
+    record_audit(
+        user["username"],
+        user["role"],
+        "capability.reviewed",
+        capability_id,
+        "ENABLED" if req.enabled else "DISABLED",
+        {"registry_version": updated["registry_version"]},
+    )
+    return {"capability": updated, "registry_version": updated["registry_version"]}
 
 
 # --------------------------------------------------------------- investigations
@@ -185,31 +270,15 @@ def list_investigations(limit: int = Query(25, ge=1, le=100)) -> Dict[str, Any]:
     return {"investigations": items}
 
 
-@router.get("/investigations/{investigation_id}")
-def get_investigation(investigation_id: str) -> Dict[str, Any]:
-    conn = get_conn()
-    row = conn.execute("SELECT * FROM investigations WHERE investigation_id = ?", (investigation_id,)).fetchone()
-    conn.close()
-    if not row:
-        raise HTTPException(status_code=404, detail="Investigation not found")
-    data = json.loads(row["data_json"])
-    return {
-        "investigation": data,
-        "events": repository.list_investigation_events(investigation_id),
-        "steps": repository.list_investigation_steps(investigation_id),
-        "evidence": load_evidence(investigation_id),
-    }
-
-
-@router.get("/investigations/{investigation_id}/events")
-def get_events(investigation_id: str, after: int = Query(0, ge=0)) -> Dict[str, Any]:
-    return {"events": repository.list_investigation_events(investigation_id, after_sequence=after)}
-
-
 @router.get("/investigations/stream")
-async def stream_investigation(query: str, token: Optional[str] = None) -> StreamingResponse:
+async def stream_investigation(query: str, request: Request) -> StreamingResponse:
     _require_live()
-    user = decode_and_verify_jwt(token) if token else {"username": "guest-analyst", "role": "analyst"}
+    # The global auth middleware consumes the single-use stream token and
+    # places the authenticated identity here. A long-lived JWT is never
+    # accepted in a query string.
+    user = getattr(request.state, "user", None)
+    if not user:
+        raise HTTPException(status_code=401, detail="Missing stream authentication.")
     rt = _runtime()
     queue: asyncio.Queue = asyncio.Queue()
 
@@ -238,6 +307,27 @@ async def stream_investigation(query: str, token: Optional[str] = None) -> Strea
                 task.cancel()
 
     return StreamingResponse(event_gen(), media_type="text/event-stream")
+
+
+@router.get("/investigations/{investigation_id}")
+def get_investigation(investigation_id: str) -> Dict[str, Any]:
+    conn = get_conn()
+    row = conn.execute("SELECT * FROM investigations WHERE investigation_id = ?", (investigation_id,)).fetchone()
+    conn.close()
+    if not row:
+        raise HTTPException(status_code=404, detail="Investigation not found")
+    data = json.loads(row["data_json"])
+    return {
+        "investigation": data,
+        "events": repository.list_investigation_events(investigation_id),
+        "steps": repository.list_investigation_steps(investigation_id),
+        "evidence": load_evidence(investigation_id),
+    }
+
+
+@router.get("/investigations/{investigation_id}/events")
+def get_events(investigation_id: str, after: int = Query(0, ge=0)) -> Dict[str, Any]:
+    return {"events": repository.list_investigation_events(investigation_id, after_sequence=after)}
 
 
 # ------------------------------------------------------------------- approvals
@@ -413,8 +503,14 @@ async def discover_integration(
         "synapse.discover",
         integration_id,
         result["status"],
-        {"build_id": result["build_id"], "tool_count": result["tool_count"]},
+        {
+            "build_id": result["build_id"],
+            "tool_count": result["tool_count"],
+            "build_succeeded": result.get("build_succeeded"),
+            "mcp_ready": result.get("mcp_ready"),
+        },
     )
+    _runtime().invalidate_registry()
     return result
 
 
@@ -453,18 +549,40 @@ def refresh_mcp(
         )
     spec = _mcp_spec(integration_id)
     hub = get_hub()
+    # Invalidate the persistent session first: the server contract may have
+    # changed and a cached ClientSession would keep serving the old tools.
+    hub.restart(spec)
     try:
         tools = hub.list_tools(spec)
     except MCPHubError as exc:
+        repository.mark_build_mcp_error(latest["build_id"], str(exc))
+        _runtime().invalidate_registry()
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     repository.record_generated_tools(latest["build_id"], spec.label, tools)
+    from ..orchestration.capabilities import known_capability_ids
+
+    adoption = repository.adopt_capabilities(
+        integration_id=integration_id,
+        build_id=latest["build_id"],
+        tools=tools,
+        provenance="synapse_hosted_mcp" if spec.is_hosted else "mcp_stdio_tool",
+        known_capability_ids=known_capability_ids(),
+        reviewer=user["username"],
+    )
+    _runtime().invalidate_registry()
     record_audit(
         user["username"],
         user["role"],
         "mcp.refreshed",
         integration_id,
         "SUCCESS",
-        {"tools": len(tools), "transport": spec.transport, "server": spec.label},
+        {
+            "tools": len(tools),
+            "transport": spec.transport,
+            "server": spec.label,
+            "registry_version": adoption["registry_version"],
+            "new_pending_review": adoption["disabled"],
+        },
     )
     return {
         "integration_id": integration_id,
@@ -473,6 +591,7 @@ def refresh_mcp(
         "server": spec.label,
         "tools": tools,
         "count": len(tools),
+        "capability_adoption": adoption,
     }
 
 
@@ -591,28 +710,63 @@ def search_customers(q: str = Query(..., min_length=1), limit: int = Query(10, g
 
 
 @router.get("/customers/{customer_id}/360")
-def customer_360(customer_id: str, user: Dict[str, Any] = Depends(require_authenticated_user)) -> Dict[str, Any]:
+async def customer_360(
+    customer_id: str,
+    user: Dict[str, Any] = Depends(require_authenticated_user),
+) -> Dict[str, Any]:
     _require_live()
     rt = _runtime()
-    dol = rt.dolibarr_read()
-    gitea = rt.gitea_read()
-    try:
-        customer = dol.get_customer(customer_id)
-    except Exception as exc:
-        raise HTTPException(status_code=404, detail=f"Dolibarr customer not found: {exc}") from exc
-    orders = dol.list_sales_orders(customer_id=customer_id, limit=25)
-    resolution = entity_resolution.resolve_customer(dol, gitea, customer_id=customer_id)
+    settings = get_settings()
+    strict = settings.investigation_mode == "strict_synapse"
+    if strict:
+        registry = rt.registry()
+        try:
+            customer = (await registry.invoke("dolibarr.get_customer", {"customer_id": customer_id})).data
+            orders = (
+                await registry.invoke(
+                    "dolibarr.list_sales_orders",
+                    {"customer_id": customer_id, "limit": 25},
+                )
+            ).data
+        except CapabilityError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        if not isinstance(customer, dict):
+            raise HTTPException(status_code=404, detail=f"Dolibarr customer {customer_id} was not returned.")
+        reader = CapabilityReader(registry)
+        gitea_reader = reader if registry.get("gitea.list_issues") else None
+        resolution = entity_resolution.resolve_customer(
+            reader, gitea_reader, customer_id=customer_id
+        )
+        source = "synapse"
+    else:
+        dol = rt.dolibarr_read()
+        gitea = rt.gitea_read()
+        try:
+            customer = dol.get_customer(customer_id)
+        except Exception as exc:
+            raise HTTPException(status_code=404, detail=f"Dolibarr customer not found: {exc}") from exc
+        orders = dol.list_sales_orders(customer_id=customer_id, limit=25)
+        resolution = entity_resolution.resolve_customer(dol, gitea, customer_id=customer_id)
+        source = "direct_adapter"
     issues = resolution.issues
-    record_audit(user["username"], user["role"], "customer360.viewed", customer_id, "SUCCESS", {})
+    record_audit(
+        user["username"],
+        user["role"],
+        "customer360.viewed",
+        customer_id,
+        "SUCCESS",
+        {"read_mode": source},
+    )
     return {
         "customer": customer,
         "orders": orders,
         "issues": issues,
         "resolution": resolution.to_dict(),
         "provenance": {
-            "customer": "dolibarr:/api/index.php/thirdparties/{id}",
-            "orders": "dolibarr:/api/index.php/orders",
-            "issues": "gitea:/api/v1/repos/{owner}/{repo}/issues",
+            "source": source,
+            "customer": "synapse:dolibarr.get_customer" if strict else "dolibarr:/api/index.php/thirdparties/{id}",
+            "orders": "synapse:dolibarr.list_sales_orders" if strict else "dolibarr:/api/index.php/orders",
+            "issues": "synapse:gitea.list_issues" if strict else "gitea:/api/v1/repos/{owner}/{repo}/issues",
         },
     }
 

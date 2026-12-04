@@ -63,7 +63,7 @@ export function WorkbenchView({
     };
   }, [refreshHistory]);
 
-  const run = (text: string) => {
+  const run = async (text: string) => {
     if (!text.trim() || running) return;
     if (closeRef.current) closeRef.current();
     setRunning(true);
@@ -71,7 +71,7 @@ export function WorkbenchView({
     setNotice(null);
     setEvents([]);
     setResult(null);
-    closeRef.current = api.streamInvestigation(text, {
+    closeRef.current = await api.streamInvestigation(text, {
       onEvent: (event) => setEvents((previous) => [...previous, event]),
       onResult: (investigation) => {
         setResult(investigation);

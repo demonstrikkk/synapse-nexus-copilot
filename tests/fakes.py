@@ -278,6 +278,7 @@ class FakeDolibarr:
             "status_code": 0,
             "status": ORDER_STATUS[0],
             "total_ht": sum(float(line.get("qty") or 0) * float(line.get("unit_price") or 0) for line in lines),
+            "note": note,
             "date": "2026-12-04T02:00:00Z",
             "updated_at": "2026-12-04T02:00:00Z",
             "lines": [

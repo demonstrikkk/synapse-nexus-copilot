@@ -105,6 +105,29 @@ def _result(rows: Any, record_type: str, record_id: str) -> ToolResult:
     )
 
 
+def known_capability_ids() -> set:
+    """Capability ids whose contracts are reviewed in source control.
+
+    Tools that already have a hand-written, code-reviewed capability are safe to
+    enable when Synapse discovers the matching MCP tool. Anything else discovered
+    later must be reviewed before it becomes invokable.
+    """
+    return {
+        "dolibarr.list_customers",
+        "dolibarr.get_customer",
+        "dolibarr.list_products",
+        "dolibarr.get_product",
+        "dolibarr.list_suppliers",
+        "dolibarr.list_sales_orders",
+        "dolibarr.get_sales_order",
+        "dolibarr.list_supplier_orders",
+        "gitea.list_issues",
+        "gitea.get_issue",
+        "gitea.list_comments",
+        "gitea.list_labels",
+    }
+
+
 def build_capabilities(
     dolibarr: DolibarrClient, gitea: Optional[GiteaClient]
 ) -> List[Capability]:
@@ -417,13 +440,24 @@ def build_mcp_capability(
 
 
 class CapabilityRegistry:
-    def __init__(self, capabilities: List[Capability], *, timeout_seconds: float = 25.0, max_concurrent: int = 3):
+    def __init__(
+        self,
+        capabilities: List[Capability],
+        *,
+        timeout_seconds: float = 25.0,
+        max_concurrent: int = 3,
+        version: int = 0,
+    ):
         self._capabilities: Dict[str, Capability] = {cap.id: cap for cap in capabilities}
         self.timeout_seconds = timeout_seconds
+        self.version = version
         self._semaphore = asyncio.Semaphore(max(1, max_concurrent))
 
     def register(self, capability: Capability) -> None:
         self._capabilities[capability.id] = capability
+
+    def unregister(self, capability_id: str) -> None:
+        self._capabilities.pop(capability_id, None)
 
     def get(self, capability_id: str) -> Optional[Capability]:
         return self._capabilities.get(capability_id)
@@ -433,6 +467,27 @@ class CapabilityRegistry:
 
     def ids(self) -> List[str]:
         return sorted(self._capabilities)
+
+    @property
+    def mcp_backed(self) -> List[str]:
+        return sorted(
+            cap.id
+            for cap in self._capabilities.values()
+            if cap.provenance in {"synapse_hosted_mcp", "mcp_stdio_tool"}
+        )
+
+    @property
+    def direct_backed(self) -> List[str]:
+        return sorted(
+            cap.id
+            for cap in self._capabilities.values()
+            if cap.provenance == "direct_adapter"
+        )
+
+    def keep_only_mcp(self) -> None:
+        """Strict mode: remove every capability not served by Synapse MCP."""
+        for capability_id in self.direct_backed:
+            self.unregister(capability_id)
 
     async def invoke(self, capability_id: str, arguments: Optional[Dict[str, Any]] = None) -> ToolResult:
         capability = self._capabilities.get(capability_id)
@@ -454,3 +509,66 @@ class CapabilityRegistry:
         result.meta.setdefault("duration_ms", round((time.perf_counter() - started) * 1000, 1))
         result.provenance = capability.provenance if result.provenance == "direct_adapter" else result.provenance
         return result
+
+
+class CapabilityReader:
+    """Synchronous vendor-read facade backed by approved capabilities only.
+
+    Entity resolution needs the handful of read methods the Dolibarr and Gitea
+    clients expose. In ``strict_synapse`` mode this adapter answers them through
+    the capability registry, so a missing or unreviewed Synapse tool is a real
+    error instead of a silent direct database read.
+    """
+
+    def __init__(self, registry: CapabilityRegistry):
+        self.registry = registry
+
+    def _data(self, capability_id: str, **kwargs: Any) -> Any:
+        capability = self.registry.get(capability_id)
+        if capability is None:
+            raise CapabilityError(
+                f"Capability '{capability_id}' is not available; strict Synapse mode "
+                "does not fall back to the direct vendor adapter."
+            )
+        result = capability.handler(**kwargs)
+        return result.data if isinstance(result, ToolResult) else result
+
+    # ------------------------------------------------------------- Dolibarr
+    def list_customers(self, search: Optional[str] = None, limit: int = 10) -> List[Dict[str, Any]]:
+        try:
+            rows = self._data("dolibarr.list_customers", search=search or "", limit=int(limit))
+        except (DolibarrError, CapabilityError) as exc:
+            raise DolibarrError(str(exc)) from exc
+        return rows if isinstance(rows, list) else []
+
+    def get_customer(self, customer_id: Any) -> Dict[str, Any]:
+        try:
+            row = self._data("dolibarr.get_customer", customer_id=customer_id)
+        except (DolibarrError, CapabilityError) as exc:
+            raise DolibarrError(str(exc)) from exc
+        if not isinstance(row, dict):
+            raise DolibarrError(f"Dolibarr customer {customer_id} was not returned by the capability.")
+        return row
+
+    def find_customer_by_code(self, code: str) -> Optional[Dict[str, Any]]:
+        needle = str(code or "").strip().lower()
+        if not needle:
+            return None
+        for row in self.list_customers(search=code, limit=10):
+            if str(row.get("code") or "").strip().lower() == needle or str(
+                row.get("code_client") or ""
+            ).strip().lower() == needle:
+                return row
+        return None
+
+    # ---------------------------------------------------------------- Gitea
+    def list_issues(
+        self, state: str = "open", label: str = "", limit: int = 50
+    ) -> List[Dict[str, Any]]:
+        try:
+            rows = self._data(
+                "gitea.list_issues", state=state, label=label or "", limit=int(limit)
+            )
+        except (GiteaError, CapabilityError) as exc:
+            raise GiteaError(str(exc)) from exc
+        return rows if isinstance(rows, list) else []

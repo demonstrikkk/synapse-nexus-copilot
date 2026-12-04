@@ -144,6 +144,9 @@ def _build_dict(row: Any) -> Dict[str, Any]:
     # without making every caller re-parse metadata.
     data["transport"] = metadata.get("transport")
     data["server_id"] = metadata.get("server_id")
+    data["build_succeeded"] = metadata.get("build_succeeded")
+    data["mcp_ready"] = metadata.get("mcp_ready")
+    data["tool_error"] = metadata.get("tool_error")
     return data
 
 
@@ -186,6 +189,244 @@ def list_generated_tools(build_id: Optional[str] = None) -> List[Dict[str, Any]]
     ]
 
 
+# ------------------------------------------------------- capability registry
+def _capability_row(row: Any) -> Dict[str, Any]:
+    return {
+        "registry_version": row["registry_version"],
+        "integration_id": row["integration_id"],
+        "capability_id": row["capability_id"],
+        "tool_name": row["tool_name"],
+        "system": row["system"],
+        "description": row["description"],
+        "input_schema": json.loads(row["input_schema_json"] or "{}"),
+        "provenance": row["provenance"],
+        "build_id": row["build_id"],
+        "enabled": bool(row["enabled"]),
+        "review_status": row["review_status"],
+        "reviewed_by": row["reviewed_by"],
+        "reviewed_at": row["reviewed_at"],
+        "adopted_at": row["adopted_at"],
+    }
+
+
+def get_active_registry_version() -> int:
+    conn = get_conn()
+    row = conn.execute("SELECT MAX(registry_version) AS version FROM capability_registry").fetchone()
+    conn.close()
+    return int(row["version"] or 0) if row else 0
+
+
+def list_capability_registry(version: Optional[int] = None) -> List[Dict[str, Any]]:
+    conn = get_conn()
+    if version is None:
+        version = get_active_registry_version()
+    if version <= 0:
+        conn.close()
+        return []
+    rows = conn.execute(
+        "SELECT * FROM capability_registry WHERE registry_version = ? ORDER BY integration_id, capability_id",
+        (version,),
+    ).fetchall()
+    conn.close()
+    return [_capability_row(row) for row in rows]
+
+
+def list_registry_versions() -> List[Dict[str, Any]]:
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT registry_version, COUNT(*) AS capability_count, "
+        "SUM(CASE WHEN enabled = 1 THEN 1 ELSE 0 END) AS enabled_count, "
+        "MAX(adopted_at) AS adopted_at "
+        "FROM capability_registry GROUP BY registry_version ORDER BY registry_version DESC"
+    ).fetchall()
+    conn.close()
+    return [
+        {
+            "registry_version": int(row["registry_version"]),
+            "capability_count": int(row["capability_count"]),
+            "enabled_count": int(row["enabled_count"] or 0),
+            "adopted_at": row["adopted_at"],
+        }
+        for row in rows
+    ]
+
+
+def adopt_capabilities(
+    *,
+    integration_id: str,
+    build_id: Optional[str],
+    tools: List[Dict[str, Any]],
+    provenance: str,
+    known_capability_ids: Optional[set] = None,
+    reviewer: str = "system",
+) -> Dict[str, Any]:
+    """Create a new registry version that includes the discovered tools.
+
+    Existing capabilities keep their enabled/review state. New tools default to
+    disabled and ``PENDING_REVIEW`` unless they are already part of the
+    code-reviewed static registry (``known_capability_ids``).
+    """
+    known = known_capability_ids or set()
+    current = list_capability_registry()
+    existing = {row["capability_id"]: row for row in current}
+    next_version = get_active_registry_version() + 1
+    now = utc_now()
+
+    incoming: List[Dict[str, Any]] = []
+    added: List[str] = []
+    disabled: List[str] = []
+    for tool in tools:
+        tool_name = str(tool.get("name") or "").strip()
+        if not tool_name:
+            continue
+        capability_id = f"{integration_id}.{tool_name}"
+        previous = existing.get(capability_id)
+        if previous:
+            enabled = previous["enabled"]
+            review_status = previous["review_status"]
+            reviewed_by = previous["reviewed_by"]
+            reviewed_at = previous["reviewed_at"]
+        elif capability_id in known:
+            enabled = True
+            review_status = "REVIEWED"
+            reviewed_by = "static-registry"
+            reviewed_at = now
+        else:
+            enabled = False
+            review_status = "PENDING_REVIEW"
+            reviewed_by = None
+            reviewed_at = None
+            disabled.append(capability_id)
+        if previous is None:
+            added.append(capability_id)
+        incoming.append(
+            {
+                "capability_id": capability_id,
+                "integration_id": integration_id,
+                "tool_name": tool_name,
+                "system": integration_id,
+                "description": tool.get("description") or "",
+                "input_schema": tool.get("inputSchema") or tool.get("input_schema") or {},
+                "provenance": provenance,
+                "build_id": build_id,
+                "enabled": enabled,
+                "review_status": review_status,
+                "reviewed_by": reviewed_by,
+                "reviewed_at": reviewed_at,
+            }
+        )
+
+    # Carry forward the other integration's capabilities. Tools this integration
+    # no longer exposes are removed from the new version: a stale tool must not
+    # stay invokable after the server contract changed.
+    incoming_ids = {row["capability_id"] for row in incoming}
+    carried = [
+        row
+        for row in current
+        if row["integration_id"] != integration_id
+    ]
+    removed = sorted(
+        row["capability_id"]
+        for row in current
+        if row["integration_id"] == integration_id
+        and row["capability_id"] not in incoming_ids
+    )
+
+    conn = get_conn()
+    try:
+        for row in carried + incoming:
+            conn.execute(
+                "INSERT INTO capability_registry "
+                "(registry_version, integration_id, capability_id, tool_name, system, description, "
+                "input_schema_json, provenance, build_id, enabled, review_status, reviewed_by, "
+                "reviewed_at, adopted_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    next_version,
+                    row["integration_id"],
+                    row["capability_id"],
+                    row["tool_name"],
+                    row["system"],
+                    row["description"],
+                    json.dumps(row["input_schema"], default=str),
+                    row["provenance"],
+                    row["build_id"],
+                    1 if row["enabled"] else 0,
+                    row["review_status"],
+                    row["reviewed_by"],
+                    row["reviewed_at"],
+                    now,
+                ),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    return {
+        "registry_version": next_version,
+        "added": added,
+        "disabled": disabled,
+        "removed": removed,
+        "carried": len(carried),
+        "integration_id": integration_id,
+        "provenance": provenance,
+    }
+
+
+def set_capability_review(
+    capability_id: str,
+    *,
+    enabled: bool,
+    reviewer: str,
+    version: Optional[int] = None,
+) -> Dict[str, Any]:
+    conn = get_conn()
+    current_version = version or get_active_registry_version()
+    row = conn.execute(
+        "SELECT * FROM capability_registry WHERE registry_version = ? AND capability_id = ?",
+        (current_version, capability_id),
+    ).fetchone()
+    if not row:
+        conn.close()
+        raise KeyError(f"Capability '{capability_id}' is not in registry version {current_version}.")
+    conn.execute(
+        "UPDATE capability_registry SET enabled = ?, review_status = ?, reviewed_by = ?, reviewed_at = ? "
+        "WHERE registry_version = ? AND capability_id = ?",
+        (
+            1 if enabled else 0,
+            "REVIEWED" if enabled else "DISABLED",
+            reviewer,
+            utc_now(),
+            current_version,
+            capability_id,
+        ),
+    )
+    conn.commit()
+    updated = conn.execute(
+        "SELECT * FROM capability_registry WHERE registry_version = ? AND capability_id = ?",
+        (current_version, capability_id),
+    ).fetchone()
+    conn.close()
+    return _capability_row(updated)
+
+
+def mark_build_mcp_error(build_id: str, error: str) -> None:
+    conn = get_conn()
+    row = conn.execute("SELECT metadata_json FROM synapse_builds WHERE build_id = ?", (build_id,)).fetchone()
+    if not row:
+        conn.close()
+        return
+    metadata = json.loads(row["metadata_json"] or "{}")
+    metadata["mcp_ready"] = False
+    metadata["tool_error"] = str(error)
+    conn.execute(
+        "UPDATE synapse_builds SET status = ?, metadata_json = ?, stderr = ? WHERE build_id = ?",
+        ("MCP_NOT_READY", json.dumps(metadata, default=str), str(error)[-20000:], build_id),
+    )
+    conn.commit()
+    conn.close()
+
+
 # ---------------------------------------------------------------- mappings
 def upsert_entity_mapping(
     *,
@@ -219,6 +460,144 @@ def list_entity_mappings(nexus_entity: Optional[str] = None) -> List[Dict[str, A
         rows = conn.execute("SELECT * FROM entity_mappings ORDER BY created_at DESC").fetchall()
     conn.close()
     return [dict(r) for r in rows]
+
+
+# ------------------------------------------------------------- relationships
+_RELATIONSHIP_STATUSES = {"VERIFIED", "PENDING", "REJECTED"}
+
+
+def upsert_relationship(
+    *,
+    source_system: str,
+    source_object_type: str,
+    source_record_id: str,
+    target_system: str,
+    target_object_type: str,
+    target_record_id: str,
+    relationship_type: str,
+    match_method: str,
+    verification_status: str,
+    evidence: str = "",
+    investigation_id: Optional[str] = None,
+) -> str:
+    """Insert or update one explicit edge in the operational relationship graph.
+
+    A previously VERIFIED edge is never downgraded by a later candidate
+    observation: verification is a deliberate act, not a side effect of the
+    last investigation that happened to mention the records.
+    """
+    status = str(verification_status or "PENDING").upper()
+    if status not in _RELATIONSHIP_STATUSES:
+        raise ValueError(f"Unsupported relationship verification status: {verification_status}")
+    now = utc_now()
+    conn = get_conn()
+    try:
+        existing = conn.execute(
+            "SELECT relationship_id, verification_status FROM relationships "
+            "WHERE source_system = ? AND source_object_type = ? AND source_record_id = ? "
+            "AND target_system = ? AND target_object_type = ? AND target_record_id = ? "
+            "AND relationship_type = ?",
+            (
+                source_system,
+                source_object_type,
+                str(source_record_id),
+                target_system,
+                target_object_type,
+                str(target_record_id),
+                relationship_type,
+            ),
+        ).fetchone()
+        final_status = status
+        if existing and existing["verification_status"] == "VERIFIED" and status != "VERIFIED":
+            final_status = "VERIFIED"
+        last_verified_at = now if final_status == "VERIFIED" else None
+        if existing:
+            relationship_id = existing["relationship_id"]
+            conn.execute(
+                "UPDATE relationships SET match_method = ?, verification_status = ?, "
+                "evidence = ?, investigation_id = COALESCE(?, investigation_id), "
+                "last_verified_at = COALESCE(?, last_verified_at), updated_at = ? "
+                "WHERE relationship_id = ?",
+                (
+                    match_method,
+                    final_status,
+                    evidence,
+                    investigation_id,
+                    last_verified_at,
+                    now,
+                    relationship_id,
+                ),
+            )
+        else:
+            relationship_id = _uid("REL")
+            conn.execute(
+                "INSERT INTO relationships VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    relationship_id,
+                    source_system,
+                    source_object_type,
+                    str(source_record_id),
+                    target_system,
+                    target_object_type,
+                    str(target_record_id),
+                    relationship_type,
+                    match_method,
+                    final_status,
+                    evidence,
+                    investigation_id,
+                    last_verified_at,
+                    now,
+                    now,
+                ),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+    return relationship_id
+
+
+def list_relationships(
+    *,
+    investigation_id: Optional[str] = None,
+    verification_status: Optional[str] = None,
+    limit: int = 200,
+) -> List[Dict[str, Any]]:
+    clauses: List[str] = []
+    params: List[Any] = []
+    if investigation_id:
+        clauses.append("investigation_id = ?")
+        params.append(investigation_id)
+    if verification_status:
+        clauses.append("verification_status = ?")
+        params.append(str(verification_status).upper())
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(max(1, min(int(limit), 1000)))
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            f"SELECT * FROM relationships {where} ORDER BY created_at DESC, relationship_id LIMIT ?",
+            params,
+        ).fetchall()
+    finally:
+        conn.close()
+    return [dict(row) for row in rows]
+
+
+def relationship_summary() -> Dict[str, Any]:
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            "SELECT verification_status, COUNT(*) AS count FROM relationships GROUP BY verification_status"
+        ).fetchall()
+    finally:
+        conn.close()
+    counts = {row["verification_status"]: row["count"] for row in rows}
+    return {
+        "total": sum(counts.values()),
+        "verified": counts.get("VERIFIED", 0),
+        "pending": counts.get("PENDING", 0),
+        "rejected": counts.get("REJECTED", 0),
+    }
 
 
 # ---------------------------------------------------------------- model calls

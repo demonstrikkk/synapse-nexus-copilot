@@ -1,16 +1,16 @@
 <#
 .SYNOPSIS
-  Live demo of Synapse's incremental code discovery (`synapse build --discover`).
+  Live demo of Synapse incremental discovery and Nexus capability adoption.
 
 .DESCRIPTION
-  Copies the legacy Orders ERP service into a throwaway working directory, builds
-  the MCP server once, then adds a brand-new endpoint nobody has told the agent
-  about and rebuilds with --discover. Synapse rescans the source, detects the new
-  endpoint, and the generated tool surface grows. The repository itself is never
-  modified.
+  Copies the real Dolibarr adapter (integrations/dolibarr) into a throwaway
+  working directory, builds the MCP server once, then adds a brand-new endpoint
+  nobody has told the agent about and rebuilds with --discover. Synapse rescans
+  the source, detects the endpoint, and the generated tool surface grows.
 
-  This is the Track 3 "live update" demo: add an endpoint to an untouched legacy
-  service, re-discover, and the agent can call the new capability immediately.
+  The repository itself is never modified. The same build/refresh path is what
+  Nexus uses at runtime: a newly discovered tool is written to the capability
+  registry as PENDING_REVIEW and stays disabled until an operator reviews it.
 
 .REQUIREMENTS
   - node + npm (install the CLI once): npm install -g @2ndbrainlabs-ai/synapse-cli
@@ -24,9 +24,9 @@
 param(
     [string]$Provider = "groq",
     [string]$Model = "openai/gpt-oss-120b",
-    [string]$SourceService = "services/orders_erp",
-    [string]$ServerName = "demo-orders-erp",
-    [string]$BaseUrl = "http://127.0.0.1:8101"
+    [string]$SourceService = "integrations/dolibarr",
+    [string]$ServerName = "nexus-dolibarr-discovery-demo",
+    [string]$BaseUrl = "http://127.0.0.1:8121"
 )
 
 $ErrorActionPreference = "Stop"
@@ -116,5 +116,12 @@ if ($newTools -contains "carrier_performance") {
 } else {
     Write-Host "WARN: carrier_performance missing; inspect $($updatedFile.FullName)." -ForegroundColor Yellow
 }
+
+Write-Host ""
+Write-Host "Nexus adoption path (real, not simulated):" -ForegroundColor Cyan
+Write-Host "  1. Build the server through POST /api/nexus/integrations/dolibarr/discover" -ForegroundColor Gray
+Write-Host "  2. Refresh the MCP session through POST /api/nexus/integrations/dolibarr/mcp/refresh" -ForegroundColor Gray
+Write-Host "  3. The new capability is stored as PENDING_REVIEW and stays disabled until" -ForegroundColor Gray
+Write-Host "     POST /api/nexus/capabilities/{id}/review enables it." -ForegroundColor Gray
 
 Write-Host "[6/6] Demo workspace kept at $demoDir (delete it any time)." -ForegroundColor Cyan

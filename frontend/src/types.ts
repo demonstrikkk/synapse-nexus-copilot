@@ -23,6 +23,9 @@ export interface BuildRecord {
   model: string;
   server_name: string;
   status: string;
+  build_succeeded?: boolean;
+  mcp_ready?: boolean;
+  tool_error?: string | null;
   exit_code: number | null;
   generated_path: string | null;
   tool_count: number;
@@ -99,8 +102,10 @@ export interface Correlation {
   right_system: string;
   right_record: string;
   method: string;
+  classification?: string;
   verified: boolean;
   confidence: number;
+  evidence?: string;
 }
 
 export interface Recommendation {
@@ -109,6 +114,47 @@ export interface Recommendation {
   rationale: string;
   risk: string;
   evidence_ids: string[];
+}
+
+export interface BlastRadiusRelationship {
+  source_system: string;
+  source_object_type: string;
+  source_record_id: string;
+  target_system: string;
+  target_object_type: string;
+  target_record_id: string;
+  target_ref?: string;
+  relationship_type: string;
+  match_method: string;
+  verification_status: string;
+  evidence?: string;
+}
+
+export interface BlastRadiusOrder {
+  order_id: string;
+  ref: string;
+  customer_id: string;
+  customer_name: string | null;
+  status: string;
+  delivery_date: string | null;
+  exposed_units: number;
+  exposed_value: number;
+  products: { product_id: string; ref: string | null; qty: number }[];
+}
+
+export interface BlastRadius {
+  issue: string;
+  issue_url: string;
+  priority: string;
+  products: { product_id: string; ref: string | null; label: string | null }[];
+  relationships: BlastRadiusRelationship[];
+  affected_orders: BlastRadiusOrder[];
+  affected_customers: { customer_id: string; name: string }[];
+  exposed_units: number;
+  exposed_value: number;
+  formula: string;
+  score: number;
+  risk_breakdown?: Record<string, unknown>;
 }
 
 export interface ProposedAction {
@@ -137,9 +183,16 @@ export interface Investigation {
   actor: string;
   intent: string;
   intent_detail?: Record<string, unknown>;
+  capability_registry_version?: number;
+  read_mode?: string;
   status: string;
   confidence: number;
   confidence_meaning: string;
+  evidence_coverage?: number;
+  verified_relationships?: { verified: number; total: number };
+  freshness?: { current: number; unknown: number; unknown_sources: string[] };
+  unresolved_questions?: number;
+  answer_reliability?: { status: string; note: string };
   headline: string;
   answer: string;
   narrative_source: string;
@@ -147,6 +200,7 @@ export interface Investigation {
   clarification: Record<string, unknown> | null;
   findings: Finding[];
   correlations: Correlation[];
+  blast_radius?: BlastRadius | null;
   recommendations: Recommendation[];
   proposed_actions: ProposedAction[];
   evidence: EvidenceRecord[];
@@ -270,6 +324,49 @@ export interface IntegrationsResponse {
     } | null;
   };
   builds: BuildRecord[];
+}
+
+export interface CapabilityDescriptor {
+  id: string;
+  system: string;
+  title: string;
+  description: string;
+  input_schema: Record<string, unknown>;
+  read_only: boolean;
+  provenance: string;
+  record_type: string;
+}
+
+export interface CapabilityRegistryResponse {
+  status: string;
+  missing?: string[];
+  investigation_mode: string;
+  registry_version?: number;
+  mcp_backed?: string[];
+  direct_backed?: string[];
+  capabilities: CapabilityDescriptor[];
+}
+
+export interface CapabilityRegistryRow {
+  registry_version: number;
+  integration_id: string;
+  capability_id: string;
+  tool_name: string;
+  system: string;
+  description: string;
+  provenance: string;
+  build_id: string | null;
+  enabled: boolean;
+  review_status: string;
+  reviewed_by: string | null;
+  reviewed_at: string | null;
+}
+
+export interface CapabilityRegistryList {
+  active_version: number;
+  version: number;
+  versions: { registry_version: number; adopted_at: string }[];
+  capabilities: CapabilityRegistryRow[];
 }
 
 export interface ExceptionItem {

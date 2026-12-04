@@ -11,8 +11,14 @@ from pathlib import Path
 from typing import Any, Dict
 
 from .auth import hash_password
+from .config import get_settings
 
 DEFAULT_CONTROL_DB = Path(__file__).resolve().parents[1] / "data" / "synapse_control.db"
+
+# Explicit, monotonic schema history. Each version is applied once and recorded;
+# the previous code recorded only 3 and 4 while comments described later
+# migrations, which made an audit of the database misleading.
+SCHEMA_VERSION = 9
 
 
 def get_control_db_path() -> Path:
@@ -290,6 +296,69 @@ def init_control_db() -> None:
             checked_at TEXT NOT NULL,
             detail_json TEXT NOT NULL DEFAULT '{}'
         );
+
+        -- v7: versioned capability adoption. Every tool a Synapse build
+        -- records becomes a candidate; it stays disabled until its schema and
+        -- permissions are explicitly reviewed. Existing investigations record
+        -- the registry version they ran against.
+        CREATE TABLE IF NOT EXISTS capability_registry (
+            registry_version INTEGER NOT NULL,
+            integration_id TEXT NOT NULL,
+            capability_id TEXT NOT NULL,
+            tool_name TEXT NOT NULL,
+            system TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            input_schema_json TEXT NOT NULL DEFAULT '{}',
+            provenance TEXT NOT NULL,
+            build_id TEXT,
+            enabled INTEGER NOT NULL DEFAULT 0,
+            review_status TEXT NOT NULL DEFAULT 'PENDING_REVIEW',
+            reviewed_by TEXT,
+            reviewed_at TEXT,
+            adopted_at TEXT NOT NULL,
+            UNIQUE (registry_version, capability_id)
+        );
+
+        -- v8: a bootstrap administrator must change the first password.
+        CREATE TABLE IF NOT EXISTS password_change_required (
+            user_id TEXT PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+            required_at TEXT NOT NULL
+        );
+
+        -- v9: explicit, inspectable cross-system relationships. This is the
+        -- relational equivalent of an operational graph: every edge names both
+        -- records, the method that justified it, and whether a human/contract
+        -- verifies it. Candidate edges stay PENDING and never become VERIFIED
+        -- merely because an investigation mentioned them.
+        CREATE TABLE IF NOT EXISTS relationships (
+            relationship_id TEXT PRIMARY KEY,
+            source_system TEXT NOT NULL,
+            source_object_type TEXT NOT NULL,
+            source_record_id TEXT NOT NULL,
+            target_system TEXT NOT NULL,
+            target_object_type TEXT NOT NULL,
+            target_record_id TEXT NOT NULL,
+            relationship_type TEXT NOT NULL,
+            match_method TEXT NOT NULL,
+            verification_status TEXT NOT NULL,
+            evidence TEXT NOT NULL DEFAULT '',
+            investigation_id TEXT,
+            last_verified_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (
+                source_system, source_object_type, source_record_id,
+                target_system, target_object_type, target_record_id,
+                relationship_type
+            )
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_relationships_source
+            ON relationships (source_system, source_record_id);
+        CREATE INDEX IF NOT EXISTS idx_relationships_target
+            ON relationships (target_system, target_record_id);
+        CREATE INDEX IF NOT EXISTS idx_relationships_investigation
+            ON relationships (investigation_id);
         """
     )
 
@@ -310,20 +379,47 @@ def init_control_db() -> None:
 
     if cur.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] == 0:
         cur.execute("INSERT INTO schema_migrations VALUES (3, ?)", (utc_now(),))
-    cur.execute("INSERT OR IGNORE INTO schema_migrations VALUES (4, ?)", (utc_now(),))
+    for version in range(4, SCHEMA_VERSION + 1):
+        cur.execute("INSERT OR IGNORE INTO schema_migrations VALUES (?, ?)", (version, utc_now()))
 
+    settings = get_settings()
     if cur.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
         now = utc_now()
-        cur.executemany(
-            "INSERT INTO users VALUES (?, ?, ?, ?, ?, ?)",
-            [
-                ("USR-001", "maya.lin", "Maya Lin (Ops Manager)", "operations_manager", hash_password("ops-manager-2026"), now),
-                ("USR-002", "arjun.mehta", "Arjun Mehta (Finance Approver)", "finance_approver", hash_password("finance-2026"), now),
-                ("USR-003", "junior.analyst", "Alex Rivera (Analyst)", "analyst", hash_password("analyst-2026"), now),
-            ],
-        )
+        if settings.demo_seed:
+            # Explicit, opt-in demonstration accounts. Never created by default.
+            cur.executemany(
+                "INSERT INTO users VALUES (?, ?, ?, ?, ?, ?)",
+                [
+                    ("USR-001", "maya.lin", "Maya Lin (Ops Manager)", "operations_manager", hash_password("ops-manager-2026"), now),
+                    ("USR-002", "arjun.mehta", "Arjun Mehta (Finance Approver)", "finance_approver", hash_password("finance-2026"), now),
+                    ("USR-003", "junior.analyst", "Alex Rivera (Analyst)", "analyst", hash_password("analyst-2026"), now),
+                ],
+            )
+        elif settings.bootstrap_admin_username and settings.bootstrap_admin_password:
+            # One-time administrator bootstrap. The account is forced to change
+            # its password before it can be used for normal operation.
+            admin_id = "USR-ADMIN"
+            cur.execute(
+                "INSERT INTO users VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    admin_id,
+                    settings.bootstrap_admin_username,
+                    settings.bootstrap_admin_name,
+                    "admin",
+                    hash_password(settings.bootstrap_admin_password),
+                    now,
+                ),
+            )
+            cur.execute(
+                "INSERT INTO password_change_required VALUES (?, ?)",
+                (admin_id, now),
+            )
 
-    if cur.execute("SELECT COUNT(*) FROM integrations").fetchone()[0] == 0:
+    legacy_sandbox = getattr(settings, "legacy_sandbox", False)
+    if legacy_sandbox and cur.execute("SELECT COUNT(*) FROM integrations").fetchone()[0] == 0:
+        # Retired sandbox descriptors. Only created when the legacy console is
+        # explicitly enabled; the live product reads its estate from Synapse
+        # builds and real vendor health instead.
         now = utc_now()
         cur.executemany(
             "INSERT INTO integrations VALUES (?, ?, ?, ?, ?, ?, ?, ?)",

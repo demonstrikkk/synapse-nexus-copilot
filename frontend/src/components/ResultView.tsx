@@ -59,13 +59,32 @@ export function ResultView({
           </div>
 
           <div className="space-y-3 rounded-sm border border-bone-100/10 bg-ink-950/50 p-3">
-            <Meter value={investigation.confidence} label="confidence" />
+            <Meter value={investigation.confidence} label="confidence (legacy)" />
             <p className="text-[10px] leading-relaxed text-bone-500">{investigation.confidence_meaning}</p>
             <div className="grid grid-cols-2 gap-2 border-t border-bone-100/10 pt-2">
               <KeyValue label="Evidence">{investigation.evidence.length}</KeyValue>
-              <KeyValue label="Current">{currentEvidence}</KeyValue>
-              <KeyValue label="Findings">{investigation.findings.length}</KeyValue>
-              <KeyValue label="Correlations">{investigation.correlations.length}</KeyValue>
+              <KeyValue label="Coverage">
+                {investigation.evidence_coverage == null
+                  ? '—'
+                  : `${Math.round(investigation.evidence_coverage * 100)}%`}
+              </KeyValue>
+              <KeyValue label="Verified links">
+                {investigation.verified_relationships
+                  ? `${investigation.verified_relationships.verified}/${investigation.verified_relationships.total}`
+                  : '—'}
+              </KeyValue>
+              <KeyValue label="Current">{investigation.freshness?.current ?? currentEvidence}</KeyValue>
+              <KeyValue label="Unknown freshness">{investigation.freshness?.unknown ?? 0}</KeyValue>
+              <KeyValue label="Open questions">{investigation.unresolved_questions ?? 0}</KeyValue>
+            </div>
+            <div className="flex flex-wrap gap-1.5 border-t border-bone-100/10 pt-2">
+              {investigation.capability_registry_version != null && (
+                <Badge tone="neutral">registry v{investigation.capability_registry_version}</Badge>
+              )}
+              {investigation.read_mode && <Badge tone="neutral">reads: {investigation.read_mode}</Badge>}
+              {investigation.answer_reliability && (
+                <Badge tone="warn">reliability: {investigation.answer_reliability.status}</Badge>
+              )}
             </div>
           </div>
         </div>
@@ -87,6 +106,77 @@ export function ResultView({
               </li>
             ))}
           </ul>
+        </Panel>
+      )}
+
+      {investigation.blast_radius && (
+        <Panel
+          title="Blast radius"
+          subtitle="Deterministic impact: exact product reference → open order lines → customers and exposed value."
+          actions={
+            <Badge tone={investigation.blast_radius.affected_orders.length > 0 ? 'bad' : 'neutral'}>
+              score {investigation.blast_radius.score.toFixed(2)}
+            </Badge>
+          }
+        >
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <KeyValue label="Issue">#{investigation.blast_radius.issue}</KeyValue>
+            <KeyValue label="Products">{investigation.blast_radius.products.length}</KeyValue>
+            <KeyValue label="Open orders">{investigation.blast_radius.affected_orders.length}</KeyValue>
+            <KeyValue label="Customers">{investigation.blast_radius.affected_customers.length}</KeyValue>
+            <KeyValue label="Exposed units">{investigation.blast_radius.exposed_units}</KeyValue>
+            <KeyValue label="Exposed value">
+              {investigation.blast_radius.exposed_value.toLocaleString(undefined, {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })}
+            </KeyValue>
+            <KeyValue label="Priority">{investigation.blast_radius.priority}</KeyValue>
+            <KeyValue label="Verified links">
+              {investigation.blast_radius.relationships.filter((r) => r.verification_status === 'VERIFIED').length}
+            </KeyValue>
+          </div>
+
+          {investigation.blast_radius.formula && (
+            <div className="mt-3 rounded-sm border border-bone-100/10 bg-ink-950/50 p-2">
+              <SectionLabel>Formula (source records, not an AI score)</SectionLabel>
+              <code className="mt-1 block break-words font-mono text-[10px] leading-relaxed text-bone-400">
+                {investigation.blast_radius.formula}
+              </code>
+            </div>
+          )}
+
+          {investigation.blast_radius.products.length === 0 && (
+            <p className="mt-3 text-[11px] leading-relaxed text-brass-200/90">
+              No exact product reference was found in the issue. Nexus refused a name-based guess; add a
+              <span className="font-mono"> product:&lt;SKU&gt; </span>
+              label or name the SKU explicitly to analyze impact.
+            </p>
+          )}
+
+          {investigation.blast_radius.affected_orders.length > 0 && (
+            <div className="mt-3 space-y-2">
+              {investigation.blast_radius.affected_orders.map((order) => (
+                <div key={order.order_id} className="rounded-sm border border-bone-100/10 bg-ink-950/40 p-3">
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <Badge tone="warn">{order.status}</Badge>
+                    <span className="font-mono text-bone-200">{order.ref}</span>
+                    <span className="text-bone-400">{order.customer_name || order.customer_id}</span>
+                    <span className="ml-auto font-mono text-[10px] tabular-nums text-bone-500">
+                      {order.exposed_units} units · {order.exposed_value.toLocaleString(undefined, {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}
+                    </span>
+                  </div>
+                  <p className="mt-1 font-mono text-[10px] text-bone-500">
+                    delivery: {order.delivery_date || 'not set'} ·{' '}
+                    {order.products.map((p) => `${p.ref || p.product_id} x${p.qty}`).join(', ')}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
         </Panel>
       )}
 
@@ -141,6 +231,9 @@ export function ResultView({
                   <Badge tone={correlation.verified ? 'good' : 'warn'}>
                     {correlation.verified ? 'verified' : 'unverified'}
                   </Badge>
+                  {correlation.classification && (
+                    <Badge tone="neutral">{correlation.classification}</Badge>
+                  )}
                   <span className="font-mono">
                     {correlation.left_system}:{correlation.left_record}
                   </span>

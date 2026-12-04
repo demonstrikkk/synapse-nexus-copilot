@@ -2,6 +2,9 @@ import type {
   Approval,
   ApprovalDecision,
   BenchmarkResponse,
+  CapabilityRegistryList,
+  CapabilityRegistryResponse,
+  CapabilityRegistryRow,
   CouncilMessage,
   CouncilResult,
   CouncilStatus,
@@ -70,9 +73,17 @@ function post<T>(path: string, body?: unknown): Promise<T> {
 export const api = {
   login: (username: string, password: string) =>
     post<{ access_token: string; user: Operator }>('/api/auth/login', { username, password }),
+  streamToken: () =>
+    post<{ stream_token: string; expires_in: number }>('/api/auth/stream-token'),
 
   status: () => get<StatusResponse>('/api/nexus/status'),
-  capabilities: () => get<{ status: string; missing: string[]; capabilities: Record<string, unknown>[] }>('/api/nexus/capabilities'),
+  capabilities: () => get<CapabilityRegistryResponse>('/api/nexus/capabilities'),
+  capabilityRegistry: () => get<CapabilityRegistryList>('/api/nexus/capabilities/registry'),
+  reviewCapability: (capabilityId: string, enabled: boolean, version?: number) =>
+    post<{ capability: CapabilityRegistryRow; registry_version: number }>(
+      `/api/nexus/capabilities/${encodeURIComponent(capabilityId)}/review`,
+      { enabled, version }
+    ),
   exceptions: () => get<{ exceptions: ExceptionItem[]; count: number; notes: string[] }>('/api/nexus/exceptions'),
 
   listInvestigations: () => get<{ investigations: InvestigationSummary[] }>('/api/nexus/investigations'),
@@ -129,17 +140,24 @@ export const api = {
       `/api/council/forge/${encodeURIComponent(name)}/approve`
     ),
 
-  streamInvestigation(
+  async streamInvestigation(
     query: string,
     handlers: {
       onEvent: (event: StreamEvent) => void;
       onResult: (result: Investigation) => void;
       onError: (message: string) => void;
     }
-  ): () => void {
-    const token = authToken ? `&token=${encodeURIComponent(authToken)}` : '';
+  ): Promise<() => void> {
+    let streamToken: string;
+    try {
+      const minted = await post<{ stream_token: string; expires_in: number }>('/api/auth/stream-token');
+      streamToken = minted.stream_token;
+    } catch (error) {
+      handlers.onError(error instanceof Error ? error.message : String(error));
+      return () => undefined;
+    }
     const source = new EventSource(
-      `/api/nexus/investigations/stream?query=${encodeURIComponent(query)}${token}`
+      `/api/nexus/investigations/stream?query=${encodeURIComponent(query)}&stream_token=${encodeURIComponent(streamToken)}`
     );
     source.onmessage = (message) => {
       try {

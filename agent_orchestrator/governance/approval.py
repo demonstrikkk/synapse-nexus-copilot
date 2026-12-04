@@ -9,13 +9,24 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
 
 from ..control_db import get_conn, record_audit, utc_now
-from ..integrations.dolibarr_client import DolibarrClient, DolibarrError
-from ..integrations.gitea_client import GiteaClient, GiteaError
+from ..integrations.dolibarr_client import (
+    DolibarrClient,
+    DolibarrError,
+    DolibarrHTTPError,
+    DolibarrUnavailable,
+)
+from ..integrations.gitea_client import (
+    GiteaClient,
+    GiteaError,
+    GiteaHTTPError,
+    GiteaUnavailable,
+)
 from ..persistence import repository
 
 APPROVER_ROLES: Dict[str, set] = {
@@ -24,6 +35,32 @@ APPROVER_ROLES: Dict[str, set] = {
 }
 
 SUPPORTED_ACTIONS = set(APPROVER_ROLES)
+
+# Separation of duties: an actor may not approve their own proposal. The policy
+# is per action and can be narrowed/widened with NEXUS_SOD_ACTIONS (comma
+# separated action types). All currently supported actions are high enough risk
+# to keep enabled by default.
+DEFAULT_SOD_ACTIONS = {"dolibarr.create_supplier_order", "gitea.comment_issue"}
+
+
+class UnknownOutcome(RuntimeError):
+    """The mutation may have happened but its response was lost."""
+
+
+def requires_separation_of_duties(action_type: str) -> bool:
+    raw = os.environ.get("NEXUS_SOD_ACTIONS")
+    policy = DEFAULT_SOD_ACTIONS if raw is None else {
+        item.strip() for item in raw.split(",") if item.strip()
+    }
+    return action_type in policy
+
+
+def _is_transport_failure(exc: Exception) -> bool:
+    if isinstance(exc, (DolibarrUnavailable, GiteaUnavailable)):
+        return True
+    if isinstance(exc, (DolibarrHTTPError, GiteaHTTPError)):
+        return int(getattr(exc, "status_code", 0) or 0) >= 500
+    return False
 
 
 class ApprovalError(RuntimeError):
@@ -63,8 +100,16 @@ class ExecutionEngine:
         action_type = action.get("action_type", "")
 
         existing = self._existing_execution(approval["approval_id"])
-        if existing and existing["status"] in {"SUCCEEDED", "FAILED"}:
-            return existing
+        if existing:
+            # Terminal states are immutable. RUNNING means another worker owns
+            # the lease; OUTCOME_UNKNOWN must never be retried automatically.
+            if existing["status"] in {"SUCCEEDED", "FAILED", "OUTCOME_UNKNOWN"}:
+                return existing
+            if existing["status"] == "RUNNING":
+                raise ApprovalError(
+                    f"Execution {execution_id} is already running; refusing a second mutation.",
+                    409,
+                )
 
         self._upsert_execution(execution_id, approval, "RUNNING", [], {})
         self._event(execution_id, "execution.started", {"action_type": action_type, "target": action.get("target_record")})
@@ -73,11 +118,25 @@ class ExecutionEngine:
         verification: Dict[str, Any] = {}
         try:
             if action_type == "dolibarr.create_supplier_order":
-                result, verification = self._create_supplier_order(action)
+                result, verification = self._create_supplier_order(action, execution_id)
             elif action_type == "gitea.comment_issue":
                 result, verification = self._comment_issue(action)
             else:
                 raise ApprovalError(f"Unsupported action type '{action_type}'", 400)
+        except UnknownOutcome as exc:
+            # The write may have succeeded. Do not retry; record the uncertainty
+            # and let reconciliation recover the real record id.
+            verification = {
+                "verified": False,
+                "outcome": "UNKNOWN",
+                "error": str(exc),
+                "checks": [],
+                "verification_method": "reconciliation did not find the intended record",
+            }
+            steps.append({"step": "mutation", "status": "OUTCOME_UNKNOWN", "detail": str(exc)})
+            self._finish(execution_id, approval, "OUTCOME_UNKNOWN", steps, verification)
+            self._event(execution_id, "execution.outcome_unknown", {"error": str(exc)})
+            return self._load_execution(execution_id)
         except (DolibarrError, GiteaError, ApprovalError) as exc:
             verification = {"verified": False, "error": str(exc), "checks": []}
             steps.append({"step": "mutation", "status": "FAILED", "detail": str(exc)})
@@ -107,7 +166,9 @@ class ExecutionEngine:
         return self._load_execution(execution_id)
 
     # --------------------------------------------------------------- Dolibarr
-    def _create_supplier_order(self, action: Dict[str, Any]) -> tuple[Dict[str, Any], Dict[str, Any]]:
+    def _create_supplier_order(
+        self, action: Dict[str, Any], execution_id: str
+    ) -> tuple[Dict[str, Any], Dict[str, Any]]:
         if not self.dolibarr_write_factory:
             raise ApprovalError("Dolibarr write credentials are not configured; execution is blocked.", 409)
         params = action.get("parameters") or {}
@@ -135,19 +196,81 @@ class ExecutionEngine:
                 }
             )
 
+        marker = f"[NEXUS-EXEC:{execution_id}]"
+        note = str(params.get("note") or "")
+        if marker not in note:
+            note = f"{note}\n{marker}".strip()
+
         writer = self.dolibarr_write_factory()
-        created = writer.create_supplier_order(
-            supplier_id=int(supplier_id),
-            lines=lines,
-            note=str(params.get("note") or ""),
-        )
+        try:
+            created = writer.create_supplier_order(
+                supplier_id=int(supplier_id),
+                lines=lines,
+                note=note,
+            )
+        except (DolibarrUnavailable, DolibarrHTTPError) as exc:
+            if not _is_transport_failure(exc):
+                raise
+            recovered = self._reconcile_supplier_order(int(supplier_id), marker)
+            if recovered is None:
+                raise UnknownOutcome(
+                    f"Supplier-order write failed with a transport error ({exc}) and no "
+                    "matching draft order carrying the operation marker was found."
+                ) from exc
+            return self._supplier_order_evidence(
+                recovered, int(supplier_id), lines, supplier, line_checks
+            )
+
         order_id = created.get("id")
         if not order_id:
-            raise ApprovalError("Dolibarr accepted the request but returned no supplier order id.", 502)
+            recovered = self._reconcile_supplier_order(int(supplier_id), marker)
+            if recovered is None:
+                raise UnknownOutcome(
+                    "Dolibarr accepted the request but returned no supplier order id, and "
+                    "reconciliation found no order carrying the operation marker."
+                )
+            order_id = recovered
+        return self._supplier_order_evidence(order_id, int(supplier_id), lines, supplier, line_checks)
 
+    def _reconcile_supplier_order(self, supplier_id: int, marker: str) -> Optional[Any]:
+        """Find a supplier order that carries this execution's unique marker."""
+        try:
+            orders = self.dolibarr_read.list_supplier_orders(supplier_id=supplier_id, limit=50)
+        except DolibarrError:
+            return None
+        for order in orders:
+            note = str(order.get("note") or order.get("note_private") or "")
+            if marker in note:
+                order_id = order.get("id")
+                if order_id:
+                    try:
+                        return self.dolibarr_read.get_supplier_order(order_id)
+                    except DolibarrError:
+                        return None
+        return None
+
+    def _supplier_order_evidence(
+        self,
+        order_id: Any,
+        supplier_id: int,
+        lines: List[Dict[str, Any]],
+        supplier: Dict[str, Any],
+        line_checks: List[Dict[str, Any]],
+    ) -> tuple[Dict[str, Any], Dict[str, Any]]:
         fresh = self.dolibarr_read.get_supplier_order(order_id)
         expected_qty = sorted(float(row.get("qty") or 0) for row in lines)
         actual_qty = sorted(float(row.get("qty") or 0) for row in fresh.get("lines") or [])
+        expected_products = sorted(
+            (int(row.get("product_id")), round(float(row.get("unit_price") or 0), 4))
+            for row in lines
+        )
+        actual_products = sorted(
+            (
+                int(line.get("product_id") or 0),
+                round(float(line.get("unit_price") or 0), 4),
+            )
+            for line in fresh.get("lines") or []
+        )
         checks = [
             {
                 "check": "order_exists",
@@ -174,6 +297,12 @@ class ExecutionEngine:
                 "actual": actual_qty,
             },
             {
+                "check": "product_ids_and_unit_prices_match",
+                "passed": expected_products == actual_products,
+                "expected": expected_products,
+                "actual": actual_products,
+            },
+            {
                 "check": "still_draft",
                 "passed": int(fresh.get("status_code", -99)) == 0,
                 "expected": 0,
@@ -195,10 +324,10 @@ class ExecutionEngine:
                     "id": fresh.get("id"),
                     "ref": fresh.get("ref"),
                     "supplier_id": fresh.get("supplier_id"),
-                    "lines": len(fresh.get("lines") or []),
+                    "lines": fresh.get("lines"),
                     "status": fresh.get("status"),
                 },
-                "verification_method": "fresh GET /api/index.php/supplier_orders/{id} and /supplier_orders/{id}/lines",
+                "verification_method": "fresh GET /api/index.php/supplierorders/{id} (lines are inline in Dolibarr 24.x)",
             },
         )
 
@@ -220,12 +349,34 @@ class ExecutionEngine:
         before_comments = self.gitea_read.list_comments(number)
 
         writer = self.gitea_write_factory()
-        created = writer.create_comment(number, body)
+        try:
+            created = writer.create_comment(number, body)
+        except (GiteaUnavailable, GiteaHTTPError) as exc:
+            if not _is_transport_failure(exc):
+                raise
+            after_comments = self.gitea_read.list_comments(number)
+            recovered = next(
+                (c for c in after_comments if str(c.get("body") or "").strip() == body.strip()),
+                None,
+            )
+            if recovered is None:
+                raise UnknownOutcome(
+                    f"Comment write failed with a transport error ({exc}) and reconciliation "
+                    "found no comment with the approved body."
+                ) from exc
+            created = recovered
 
         after = self.gitea_read.get_issue(number)
         after_comments = self.gitea_read.list_comments(number)
         created_id = created.get("id")
         matching = [c for c in after_comments if c.get("id") == created_id]
+        if not matching:
+            # Reconciliation recovered a comment; match on the approved body.
+            matching = [
+                c for c in after_comments if str(c.get("body") or "").strip() == body.strip()
+            ]
+            if matching:
+                created_id = matching[0].get("id")
         checks = [
             {
                 "check": "issue_still_exists",
@@ -430,18 +581,20 @@ class ApprovalService:
 
     def decide(self, approval_id: str, approve: bool, *, actor: str, role: str) -> Dict[str, Any]:
         record = self.get(approval_id)
-        if record["status"] in {"EXECUTED", "EXECUTION_FAILED"}:
+        if record["status"] in {"EXECUTED", "EXECUTION_FAILED", "OUTCOME_UNKNOWN"}:
             execution = self.execution._existing_execution(approval_id)
             return {"approval": record, "execution": execution, "duplicate": True}
-        if record["status"] == "APPROVED":
-            execution = self.execution._existing_execution(approval_id)
-            if execution and execution.get("status") in {"SUCCEEDED", "FAILED"}:
-                return {"approval": record, "execution": execution, "duplicate": True}
-        if record["status"] in {"REJECTED", "EXPIRED", "TAMPERED"}:
+        if record["status"] in {"EXECUTION_CLAIMED", "RUNNING"}:
+            raise ApprovalError(
+                f"Approval {approval_id} has already been claimed for execution by "
+                f"{record.get('approved_by') or 'another operator'}; a second mutation is refused.",
+                409,
+            )
+        if record["status"] in {"REJECTED", "EXPIRED", "TAMPERED", "STALE_APPROVAL"}:
             raise ApprovalError(f"Approval {approval_id} is {record['status']} and can no longer be decided.", 409)
 
         if record["expires_at"] < utc_now():
-            self._set_status(approval_id, "EXPIRED", actor, role)
+            self._cas_status(approval_id, "PENDING_APPROVAL", "EXPIRED", actor, role)
             raise ApprovalError(f"Approval {approval_id} expired at {record['expires_at']}.", 409)
 
         action_type = record["planned_actions"][0].get("action_type", "")
@@ -455,21 +608,80 @@ class ApprovalService:
             or canonical.get("action") != record["planned_actions"][0]
             or not hmac.compare_digest(sign(self.secret, record["action_hash"]), record["approval_signature"])
         ):
-            self._set_status(approval_id, "TAMPERED", actor, role)
+            self._cas_status(approval_id, "PENDING_APPROVAL", "TAMPERED", actor, role)
             raise ApprovalError("Approval payload or signature failed verification.", 409)
 
+        if requires_separation_of_duties(action_type) and actor == record["requested_by"]:
+            record_audit(
+                actor,
+                role,
+                "approval.decided",
+                approval_id,
+                "FORBIDDEN_SELF_APPROVAL",
+                {"action_type": action_type, "requested_by": record["requested_by"]},
+            )
+            raise ApprovalError(
+                "Separation of duties: the operator who requested this action cannot approve it.",
+                403,
+            )
+
         if not approve:
-            self._set_status(approval_id, "REJECTED", actor, role)
+            if not self._cas_status(approval_id, "PENDING_APPROVAL", "REJECTED", actor, role):
+                raise ApprovalError(
+                    f"Approval {approval_id} changed state before the rejection could be recorded.", 409
+                )
             record_audit(actor, role, "approval.decided", approval_id, "REJECTED", {})
             return {"approval": self.get(approval_id), "execution": None, "duplicate": False}
 
-        self._set_status(approval_id, "APPROVED", actor, role)
+        # Atomic compare-and-swap: exactly one concurrent request can move the
+        # approval out of PENDING_APPROVAL and own the execution.
+        if not self._cas_status(
+            approval_id, "PENDING_APPROVAL", "EXECUTION_CLAIMED", actor, role
+        ):
+            current = self.get(approval_id)
+            if current["status"] in {"EXECUTED", "EXECUTION_FAILED", "OUTCOME_UNKNOWN"}:
+                return {
+                    "approval": current,
+                    "execution": self.execution._existing_execution(approval_id),
+                    "duplicate": True,
+                }
+            raise ApprovalError(
+                f"Approval {approval_id} was claimed by another request (status {current['status']}).",
+                409,
+            )
+
+        # Revalidate the signed pre-state against the live source systems
+        # immediately before the mutation.
+        try:
+            current_pre_state = self._pre_state(record["planned_actions"][0])
+        except Exception as exc:
+            self._force_status(approval_id, "STALE_APPROVAL")
+            raise ApprovalError(
+                f"Approval {approval_id} cannot be revalidated against the source system: {exc}",
+                409,
+            ) from exc
+        if canonical_hash(current_pre_state) != canonical.get("pre_state_hash"):
+            self._force_status(approval_id, "STALE_APPROVAL")
+            record_audit(
+                actor,
+                role,
+                "approval.decided",
+                approval_id,
+                "STALE_APPROVAL",
+                {"action_type": action_type},
+            )
+            raise ApprovalError(
+                "STALE_APPROVAL: the source records changed after this approval was proposed. "
+                "A new proposal and approval are required.",
+                409,
+            )
+
         execution = self.execution.execute(self.get(approval_id))
-        final_status = "EXECUTED" if execution.get("status") == "SUCCEEDED" else "EXECUTION_FAILED"
-        conn = get_conn()
-        conn.execute("UPDATE approvals SET status = ? WHERE approval_id = ?", (final_status, approval_id))
-        conn.commit()
-        conn.close()
+        final_status = {
+            "SUCCEEDED": "EXECUTED",
+            "OUTCOME_UNKNOWN": "OUTCOME_UNKNOWN",
+        }.get(execution.get("status"), "EXECUTION_FAILED")
+        self._force_status(approval_id, final_status)
         record_audit(actor, role, "approval.decided", approval_id, final_status, {"execution_id": execution.get("execution_id")})
         return {"approval": self.get(approval_id), "execution": execution, "duplicate": False}
 
@@ -546,14 +758,29 @@ class ApprovalService:
             "comment_added": True,
         }
 
-    def _set_status(self, approval_id: str, status: str, actor: str, role: str) -> None:
+    def _cas_status(
+        self, approval_id: str, expected: str, status: str, actor: str, role: str
+    ) -> bool:
+        """Atomic compare-and-swap on the approval status row."""
         conn = get_conn()
-        conn.execute(
-            "UPDATE approvals SET status = ?, approved_by = ?, approver_role = ?, decided_at = ? WHERE approval_id = ?",
-            (status, actor, role, utc_now(), approval_id),
-        )
-        conn.commit()
-        conn.close()
+        try:
+            cur = conn.execute(
+                "UPDATE approvals SET status = ?, approved_by = ?, approver_role = ?, decided_at = ? "
+                "WHERE approval_id = ? AND status = ?",
+                (status, actor, role, utc_now(), approval_id, expected),
+            )
+            conn.commit()
+            return cur.rowcount == 1
+        finally:
+            conn.close()
+
+    def _force_status(self, approval_id: str, status: str) -> None:
+        conn = get_conn()
+        try:
+            conn.execute("UPDATE approvals SET status = ? WHERE approval_id = ?", (status, approval_id))
+            conn.commit()
+        finally:
+            conn.close()
 
     def _row(self, row: Any) -> Dict[str, Any]:
         planned = json.loads(row["planned_actions_json"])
