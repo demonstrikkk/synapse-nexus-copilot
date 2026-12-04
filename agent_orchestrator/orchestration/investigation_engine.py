@@ -672,7 +672,7 @@ class InvestigationEngine:
         exposure = 0.0
         for row in low:
             qty = max(_num(row.get("reorder_level")) * 2 - _num(row.get("stock")), 1)
-            supplier = await self._supplier_for_product(row.get("id"))
+            supplier = await self._supplier_for_product(row.get("id"), state=state, emit=emit)
             rate = (supplier or {}).get("buy_price") or _num(row.get("price"))
             exposure += qty * rate
 
@@ -716,7 +716,7 @@ class InvestigationEngine:
             top = sorted(low, key=lambda r: _num(r.get("stock")) - _num(r.get("reorder_level")))[0]
             product_ref = str(top.get("ref"))
             product_id = top.get("id")
-            supplier = await self._supplier_for_product(product_id)
+            supplier = await self._supplier_for_product(product_id, state=state, emit=emit)
             qty = max(_num(top.get("reorder_level")) * 2 - _num(top.get("stock")), 1)
             state["recommendations"].append(
                 {
@@ -1442,27 +1442,49 @@ class InvestigationEngine:
             )
         return correlations
 
-    async def _supplier_for_product(self, product_id: Any) -> Optional[Dict[str, Any]]:
+    async def _supplier_for_product(
+        self,
+        product_id: Any,
+        *,
+        state: Optional[Dict[str, Any]] = None,
+        emit: Optional[Emit] = None,
+    ) -> Optional[Dict[str, Any]]:
         if product_id in (None, ""):
             return None
         suppliers: List[Dict[str, Any]] = []
         capability_id = next(
             (
                 candidate
-                for candidate in ("dolibarr.supplier_prices", "dolibarr.product_suppliers")
+                for candidate in (
+                    "dolibarr.get_product_purchase_prices",
+                    "dolibarr.supplier_prices",
+                    "dolibarr.product_suppliers",
+                )
                 if self.registry.get(candidate)
             ),
             None,
         )
         if capability_id:
-            try:
-                result = await self.registry.invoke(capability_id, {"product_id": product_id})
-            except CapabilityError:
-                return None
+            if state is not None and emit is not None:
+                result = await self._call(
+                    state,
+                    capability_id,
+                    {"product_id": product_id},
+                    emit,
+                    required=False,
+                )
+                if result is None:
+                    return None
+            else:
+                try:
+                    result = await self.registry.invoke(capability_id, {"product_id": product_id})
+                except CapabilityError:
+                    return None
             rows = result.data
             if isinstance(rows, dict):
                 rows = (
-                    rows.get("supplier_prices")
+                    rows.get("purchase_prices")
+                    or rows.get("supplier_prices")
                     or rows.get("prices")
                     or rows.get("data")
                     or []
@@ -1477,10 +1499,13 @@ class InvestigationEngine:
                 suppliers = self.dolibarr.product_suppliers(product_id)
             except DolibarrError:
                 return None
-        for supplier in suppliers:
-            if supplier.get("supplier_id"):
-                return supplier
-        return None
+        valid = [s for s in suppliers if isinstance(s, dict) and s.get("supplier_id")]
+        if not valid:
+            return None
+        priced = [s for s in valid if _num(s.get("buy_price")) > 0]
+        if priced:
+            return min(priced, key=lambda s: (_num(s.get("buy_price")), int(s["supplier_id"])))
+        return valid[0]
 
     def _action_note(
         self,

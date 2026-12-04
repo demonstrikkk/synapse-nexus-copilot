@@ -1,0 +1,3 @@
+{"type":"session_open","session_id":"sess_d5c04c99_mx92113n_77fadd","mode":"auto","repo_hash":"e1d8167955f528ea45b37096d95fefbf2966c16b29b40158d8c503b41f6bf899","working_dir":"C:\\Users\\asus\\Downloads\\synapse-nexus-copilot\\integrations\\dolibarr","cli_version":"0.1.9","started_at":1796393030102,"deadline_at":1796393930102}
+{"type":"file_scanned","at":1796393030377,"_truncated":true,"note":"record exceeded 3072B before appending"}
+{"type":"session_done","endpoints_count":10,"functions_count":0,"at":1796393030388}

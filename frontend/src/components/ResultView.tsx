@@ -31,6 +31,15 @@ export function ResultView({
 }) {
   const [openEvidence, setOpenEvidence] = useState<string | null>(null);
   const currentEvidence = investigation.evidence.filter((e) => e.retrieval_status === 'CURRENT').length;
+  const provenances = Array.from(new Set(investigation.evidence.map((e) => e.provenance).filter(Boolean)));
+  const allHostedMcp = provenances.length > 0 && provenances.every((p) => p === 'synapse_hosted_mcp');
+
+  const jumpToEvidence = (id: string) => {
+    setOpenEvidence(id);
+    window.requestAnimationFrame(() => {
+      document.getElementById(`ev-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  };
 
   return (
     <div className="space-y-3">
@@ -82,6 +91,11 @@ export function ResultView({
                 <Badge tone="neutral">registry v{investigation.capability_registry_version}</Badge>
               )}
               {investigation.read_mode && <Badge tone="neutral">reads: {investigation.read_mode}</Badge>}
+              {provenances.length > 0 && (
+                <Badge tone={allHostedMcp ? 'good' : 'warn'}>
+                  provenance: {provenances.join(' + ')}
+                </Badge>
+              )}
               {investigation.answer_reliability && (
                 <Badge tone="warn">reliability: {investigation.answer_reliability.status}</Badge>
               )}
@@ -204,12 +218,15 @@ export function ResultView({
                     <span className="font-mono text-[10px] text-bone-500">no evidence ids</span>
                   ) : (
                     finding.evidence_ids.map((id) => (
-                      <span
+                      <button
                         key={id}
-                        className="rounded-sm border border-bone-100/[0.08] bg-bone-100/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-bone-400"
+                        type="button"
+                        onClick={() => jumpToEvidence(id)}
+                        className="rounded-sm border border-bone-100/[0.08] bg-bone-100/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-bone-300 transition-colors hover:border-brass-400/50 hover:text-brass-300"
+                        title={`Inspect ${id} in Evidence ledger`}
                       >
                         {id}
-                      </span>
+                      </button>
                     ))
                   )}
                 </div>
@@ -339,7 +356,7 @@ export function ResultView({
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[860px] text-left text-[11px]">
+            <table className="w-full min-w-[720px] text-left text-[11px]">
               <thead className="border-b border-bone-100/10">
                 <tr className="label">
                   <th className="px-3 py-2 font-medium">Evidence</th>
@@ -355,6 +372,7 @@ export function ResultView({
                 {investigation.evidence.map((evidence) => (
                   <Fragment key={evidence.evidence_id}>
                     <tr
+                      id={`ev-${evidence.evidence_id}`}
                       className={`cursor-pointer border-b border-bone-100/[0.06] align-top transition-colors duration-150 hover:bg-bone-100/[0.035] ${
                         openEvidence === evidence.evidence_id ? 'bg-bone-100/[0.03]' : ''
                       }`}

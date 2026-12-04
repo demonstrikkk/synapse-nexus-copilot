@@ -39,6 +39,12 @@ export function IntegrationsView({
   const [registry, setRegistry] = useState<CapabilityRegistryList | null>(null);
   const [registryVersion, setRegistryVersion] = useState<number | undefined>(undefined);
   const [expandedCapability, setExpandedCapability] = useState<string | null>(null);
+  const [capFilter, setCapFilter] = useState<'all' | 'pending' | 'enabled' | 'disabled'>('all');
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    message: string;
+    confirmLabel: string;
+    run: () => Promise<void>;
+  } | null>(null);
 
   const loadRegistry = (version: number | undefined = registryVersion) => {
     api
@@ -54,23 +60,26 @@ export function IntegrationsView({
 
   const canReview = operator?.role === 'admin' || operator?.role === 'operations_manager';
 
-  const review = async (capabilityId: string, enabled: boolean, version: number) => {
+  const review = (capabilityId: string, enabled: boolean, version: number) => {
     const prompt = enabled
       ? `Enable ${capabilityId}? It becomes available to adaptive investigations and its output can be cited as evidence.`
       : `Disable ${capabilityId}? Investigations will stop invoking it immediately.`;
-    if (!window.confirm(prompt)) {
-      return;
-    }
-    setBusy(`review:${capabilityId}`);
-    setError(null);
-    try {
-      await api.reviewCapability(capabilityId, enabled, version);
-      loadRegistry(version);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(null);
-    }
+    setPendingConfirm({
+      message: prompt,
+      confirmLabel: enabled ? 'Enable capability' : 'Disable capability',
+      run: async () => {
+        setBusy(`review:${capabilityId}`);
+        setError(null);
+        try {
+          await api.reviewCapability(capabilityId, enabled, version);
+          loadRegistry(version);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : String(err));
+        } finally {
+          setBusy(null);
+        }
+      },
+    });
   };
 
   const callHealth = async (integration: Integration) => {
@@ -98,29 +107,32 @@ export function IntegrationsView({
     }
   };
 
-  const rebuild = async (integration: Integration, local: boolean) => {
+  const rebuild = (integration: Integration, local: boolean) => {
     const prompt = local
       ? `Run a local Synapse build for ${integration.display_name}? This calls the real CLI and writes a server file on this machine.`
       : `Upload ${integration.display_name} to the Synapse service and build a hosted MCP server? This uses one MCP server slot on your Synapse account and can take a few minutes.`;
-    if (!window.confirm(prompt)) {
-      return;
-    }
-    setBusy(`build:${integration.integration_id}:${local ? 'local' : 'hosted'}`);
-    setError(null);
-    try {
-      const result = await api.discover(integration.integration_id, {
-        local,
-        mode: 'auto',
-        discover: true,
-        base_url: integration.adapter_url,
-      });
-      setOutput(result);
-      onRefresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(null);
-    }
+    setPendingConfirm({
+      message: prompt,
+      confirmLabel: local ? 'Run local build' : 'Build on Synapse',
+      run: async () => {
+        setBusy(`build:${integration.integration_id}:${local ? 'local' : 'hosted'}`);
+        setError(null);
+        try {
+          const result = await api.discover(integration.integration_id, {
+            local,
+            mode: 'auto',
+            discover: true,
+            base_url: integration.adapter_url,
+          });
+          setOutput(result);
+          onRefresh();
+        } catch (err) {
+          setError(err instanceof Error ? err.message : String(err));
+        } finally {
+          setBusy(null);
+        }
+      },
+    });
   };
 
   if (!data) return <EmptyState title="Loading integrations…" />;
@@ -128,6 +140,38 @@ export function IntegrationsView({
   return (
     <div className="space-y-3">
       {error && <ErrorBar message={error} />}
+      {pendingConfirm && (
+        <div
+          role="region"
+          aria-label="Confirm action"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-sm border border-brass-500/40 bg-brass-500/[0.08] px-3.5 py-2.5 text-[11px] text-brass-100"
+        >
+          <span className="flex min-w-0 items-start gap-2 leading-relaxed">
+            <Icon name="alert" size={13} className="mt-[2px] shrink-0 text-brass-400" />
+            <span>{pendingConfirm.message}</span>
+          </span>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setPendingConfirm(null)}
+              className="btn btn-sm"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const action = pendingConfirm;
+                setPendingConfirm(null);
+                void action.run();
+              }}
+              className="btn btn-primary btn-sm"
+            >
+              {pendingConfirm.confirmLabel}
+            </button>
+          </div>
+        </div>
+      )}
 
       <Panel
         title="Synapse"
@@ -158,16 +202,56 @@ export function IntegrationsView({
               : '—'}
           </KeyValue>
         </div>
-        <div className="mt-2.5 grid gap-2 sm:grid-cols-2">
+        <div className="mt-2.5 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
           <KeyValue label="Lines indexed" mono>
             {data.synapse.quota?.lines_indexed !== undefined
               ? `${data.synapse.quota.lines_indexed} / ${data.synapse.quota.lines_limit}`
               : '—'}
           </KeyValue>
-          <KeyValue label="Diagnostics" mono>
-            {JSON.stringify(data.synapse.diagnostics)}
+          <KeyValue label="CLI version" mono>
+            {String((data.synapse.diagnostics as Record<string, unknown>)?.version || '—')}
+          </KeyValue>
+          <KeyValue label="Local build model" mono>
+            {(() => {
+              const diag = data.synapse.diagnostics as Record<string, unknown> | undefined;
+              const provider = diag?.provider ? String(diag.provider) : '';
+              const model = diag?.model ? String(diag.model) : '';
+              return provider && model ? `${provider} · ${model}` : provider || model || '—';
+            })()}
+          </KeyValue>
+          <KeyValue label="CLI readiness">
+            <Badge tone={(data.synapse.diagnostics as Record<string, unknown>)?.available ? 'good' : 'warn'}>
+              {(data.synapse.diagnostics as Record<string, unknown>)?.available ? 'ready' : 'unavailable'}
+            </Badge>
           </KeyValue>
         </div>
+        {Boolean(
+          (data.synapse.diagnostics as Record<string, unknown>)?.config_text ||
+            (data.synapse.diagnostics as Record<string, unknown>)?.model_text
+        ) && (
+          <details className="group mt-2.5 border-t border-bone-100/[0.08] pt-2">
+            <summary className="flex cursor-pointer list-none items-center gap-1.5 text-bone-500 transition-colors hover:text-bone-300">
+              <Icon
+                name="chevron"
+                size={11}
+                className="transition-transform duration-200 group-open:rotate-180"
+              />
+              <span className="label">CLI config &amp; model diagnostics</span>
+            </summary>
+            <div className="mt-2 grid gap-2 md:grid-cols-2">
+              {Boolean((data.synapse.diagnostics as Record<string, unknown>)?.config_text) && (
+                <pre className="max-h-48 overflow-auto rounded-sm border border-bone-100/10 bg-ink-950/70 p-2.5 font-mono text-[10px] leading-relaxed text-bone-400">
+                  {String((data.synapse.diagnostics as Record<string, unknown>).config_text)}
+                </pre>
+              )}
+              {Boolean((data.synapse.diagnostics as Record<string, unknown>)?.model_text) && (
+                <pre className="max-h-48 overflow-auto rounded-sm border border-bone-100/10 bg-ink-950/70 p-2.5 font-mono text-[10px] leading-relaxed text-bone-400">
+                  {String((data.synapse.diagnostics as Record<string, unknown>).model_text)}
+                </pre>
+              )}
+            </div>
+          </details>
+        )}
       </Panel>
 
       {data.integrations.map((integration) => (
@@ -353,14 +437,45 @@ export function IntegrationsView({
           </div>
         )}
         {(() => {
-          const pendingReview = registry?.capabilities.filter((row) => row.review_status !== 'APPROVED').length ?? 0;
-          if (pendingReview === 0) return null;
+          const allCaps = registry?.capabilities ?? [];
+          const pendingReview = allCaps.filter((row) => row.review_status === 'PENDING_REVIEW').length;
+          const enabledCount = allCaps.filter((row) => row.enabled).length;
+          const disabledCount = allCaps.length - enabledCount;
           return (
-            <div className="flex flex-wrap items-center gap-2 border-b border-brass-500/20 bg-brass-500/[0.06] px-4 py-2 text-[10px] leading-relaxed text-brass-200">
-              <Icon name="alert" size={11} />
-              {pendingReview} capabilit{pendingReview === 1 ? 'y is' : 'ies are'} awaiting review. They cannot be invoked
-              by an investigation until enabled.
-            </div>
+            <>
+              {pendingReview > 0 && (
+                <div className="flex flex-wrap items-center gap-2 border-b border-brass-500/20 bg-brass-500/[0.06] px-4 py-2 text-[10px] leading-relaxed text-brass-200">
+                  <Icon name="alert" size={11} />
+                  {pendingReview} capabilit{pendingReview === 1 ? 'y is' : 'ies are'} awaiting review. They cannot be invoked
+                  by an investigation until enabled.
+                </div>
+              )}
+              {allCaps.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 border-b border-bone-100/[0.08] px-4 py-2">
+                  {(
+                    [
+                      ['all', `All (${allCaps.length})`],
+                      ['pending', `Pending review (${pendingReview})`],
+                      ['enabled', `Enabled (${enabledCount})`],
+                      ['disabled', `Disabled (${disabledCount})`],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setCapFilter(key)}
+                      className={`rounded-sm border px-2 py-0.5 font-mono text-[10px] transition-colors ${
+                        capFilter === key
+                          ? 'border-brass-400/50 bg-brass-500/10 text-brass-300'
+                          : 'border-bone-100/10 text-bone-400 hover:border-bone-100/25 hover:text-bone-200'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
           );
         })()}
         {!registry || registry.capabilities.length === 0 ? (
@@ -383,7 +498,14 @@ export function IntegrationsView({
                 </tr>
               </thead>
               <tbody>
-                {registry.capabilities.map((row) => {
+                {registry.capabilities
+                  .filter((row) => {
+                    if (capFilter === 'pending') return row.review_status === 'PENDING_REVIEW';
+                    if (capFilter === 'enabled') return row.enabled;
+                    if (capFilter === 'disabled') return !row.enabled;
+                    return true;
+                  })
+                  .map((row) => {
                   const expanded = expandedCapability === row.capability_id;
                   const detailId = `capability-detail-${row.capability_id.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
                   return (

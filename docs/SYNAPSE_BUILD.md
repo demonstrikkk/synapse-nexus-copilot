@@ -14,7 +14,7 @@ a hand-written MCP server.
 
 | Integration | Server id | Tools | Build |
 |---|---|---|---|
-| Dolibarr | `53aaa321-a0e7-441d-a648-eb23c1b8bb11` | 9 | `BLD-27B6BF18BB` |
+| Dolibarr | `53aaa321-a0e7-441d-a648-eb23c1b8bb11` | 12 | `BLD-27B6BF18BB` |
 | Gitea | `6d230682-de3d-40b6-8c88-c2c5586af779` | 5 | `BLD-D2BE9E6C2D` |
 
 `synapse info` reports the real account quota: **4 / 10 MCP servers used**,
@@ -83,20 +83,23 @@ nine tools below; `list_customers` returned the real Apex/Northwind rows.
 ## 3. Tools exposed by the hosted servers
 
 ```
-dolibarr  health                 -
-          list_customers         limit, search
-          get_customer           customer_id
-          list_products          limit, search
-          get_product            product_id
-          list_sales_orders      limit, status, customer
-          get_sales_order        order_id
-          list_suppliers         limit, search
-          list_supplier_orders   supplier_id, limit
-gitea     health                 -
-          list_issues            state, label, limit
-          get_issue              number
-          list_comments          number
-          list_labels            -
+dolibarr  health                       -
+          list_customers               limit, search
+          get_customer                 customer_id
+          list_products                limit, search
+          get_product                  product_id
+          list_sales_orders            limit, status, customer
+          get_sales_order              order_id
+          list_suppliers               limit, search
+          list_supplier_orders         supplier_id, limit
+          stock_risk                   limit
+          get_product_purchase_prices  product_id
+          get_supplier_products        supplier_id, limit
+gitea     health                       -
+          list_issues                  state, label, limit
+          get_issue                    number
+          list_comments                number
+          list_labels                  -
 ```
 
 The generated schema types path parameters as strings. The capability registry

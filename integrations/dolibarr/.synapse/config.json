@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "mode": "hosted",
   "created_at": "2026-12-03T19:45:32.472Z",
-  "last_updated": "2026-12-03T20:06:15.868Z",
+  "last_updated": "2026-12-04T14:23:32.693Z",
   "hosted_servers": {
     "https://api.synapse.2ndbrainlabs.ai": {
       "nexus-dolibarr-cloud": {
@@ -14,8 +14,10 @@
       "nexus-dolibarr": {
         "id": "53aaa321-a0e7-441d-a648-eb23c1b8bb11",
         "created_at": "2026-12-03T20:06:15.849Z",
-        "updated_at": "2026-12-03T20:06:15.849Z"
+        "updated_at": "2026-12-04T14:23:32.692Z"
       }
     }
-  }
+  },
+  "api_key_prefix": "syn-a",
+  "api_key_encrypted": "gAAAAABrEshD4vpOiucHpKYINqsVGixCB4E7xr3K0N5PD27DZYfbfRvUbkLD78Zmq98C-SbNT-dZ1-rasujw_Gb2TPr2R9mzpo2toWm7fbp2qlH4p5FmL_vRP8eBcPO1XjFWV5TJzT0CapoqfjfiMud6LNpyzIm5fg="
 }

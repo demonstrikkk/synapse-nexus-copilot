@@ -33,18 +33,72 @@ type NavId =
   | 'integrations'
   | 'observability';
 
-const NAV: { id: NavId; label: string; group: string; icon: IconName }[] = [
-  { id: 'workbench', label: 'Investigate', group: 'Operations', icon: 'investigate' },
-  { id: 'council', label: 'Council', group: 'Operations', icon: 'shield' },
-  { id: 'timeline', label: 'Change timeline', group: 'Operations', icon: 'clock' },
-  { id: 'relationships', label: 'Relationships', group: 'Operations', icon: 'link' },
-  { id: 'exceptions', label: 'Exception queue', group: 'Operations', icon: 'queue' },
-  { id: 'approvals', label: 'Approvals', group: 'Operations', icon: 'seal' },
-  { id: 'executions', label: 'Executions', group: 'Operations', icon: 'execution' },
-  { id: 'customers', label: 'Customer 360', group: 'Operations', icon: 'customer' },
-  { id: 'integrations', label: 'Integrations', group: 'Platform', icon: 'integrations' },
-  { id: 'observability', label: 'Observability', group: 'Platform', icon: 'observability' },
+type WorkspaceId = 'investigate' | 'signals' | 'governance' | 'integrations' | 'observability';
+
+const WORKSPACES: {
+  id: WorkspaceId;
+  label: string;
+  group: string;
+  icon: IconName;
+  defaultNav: NavId;
+  tabs: { id: NavId; label: string }[];
+}[] = [
+  {
+    id: 'investigate',
+    label: 'Investigate',
+    group: 'Operations',
+    icon: 'investigate',
+    defaultNav: 'workbench',
+    tabs: [
+      { id: 'workbench', label: 'Workbench' },
+      { id: 'council', label: 'Council' },
+      { id: 'customers', label: 'Customer 360' },
+    ],
+  },
+  {
+    id: 'signals',
+    label: 'Signals',
+    group: 'Operations',
+    icon: 'queue',
+    defaultNav: 'exceptions',
+    tabs: [
+      { id: 'exceptions', label: 'Exception queue' },
+      { id: 'timeline', label: 'Change timeline' },
+      { id: 'relationships', label: 'Relationships' },
+    ],
+  },
+  {
+    id: 'governance',
+    label: 'Governance',
+    group: 'Operations',
+    icon: 'seal',
+    defaultNav: 'approvals',
+    tabs: [
+      { id: 'approvals', label: 'Approvals' },
+      { id: 'executions', label: 'Executions & receipts' },
+    ],
+  },
+  {
+    id: 'integrations',
+    label: 'Integrations',
+    group: 'Platform',
+    icon: 'integrations',
+    defaultNav: 'integrations',
+    tabs: [],
+  },
+  {
+    id: 'observability',
+    label: 'Observability',
+    group: 'Platform',
+    icon: 'observability',
+    defaultNav: 'observability',
+    tabs: [],
+  },
 ];
+
+function workspaceFor(nav: NavId) {
+  return WORKSPACES.find((w) => w.defaultNav === nav || w.tabs.some((t) => t.id === nav)) ?? WORKSPACES[0];
+}
 
 function HealthChip({ label, status }: { label: string; status: string | undefined }) {
   const tone =
@@ -75,32 +129,36 @@ function NavList({
   pending: number;
   exceptions: number;
 }) {
-  const groups = Array.from(new Set(NAV.map((item) => item.group)));
+  const activeWorkspace = workspaceFor(nav);
+  const groups = Array.from(new Set(WORKSPACES.map((item) => item.group)));
   return (
     <nav className="flex-1 space-y-5 overflow-y-auto px-2.5 py-4" aria-label="Console sections">
       {groups.map((group) => (
         <div key={group} className="space-y-0.5">
           <div className="px-2 pb-1.5 font-mono text-[9px] uppercase tracking-[0.18em] text-bone-500">{group}</div>
-          {NAV.filter((item) => item.group === group).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setNav(item.id)}
-              aria-current={nav === item.id ? 'page' : undefined}
-              className="nav-item"
-            >
-              <span className="flex min-w-0 items-center gap-2">
-                <Icon
-                  name={item.icon}
-                  size={14}
-                  className={nav === item.id ? 'shrink-0 text-brass-400' : 'shrink-0 text-bone-500'}
-                />
-                <span className="truncate">{item.label}</span>
-              </span>
-              {item.id === 'approvals' && pending > 0 && <Badge tone="warn">{pending}</Badge>}
-              {item.id === 'exceptions' && exceptions > 0 && <Badge tone="neutral">{exceptions}</Badge>}
-            </button>
-          ))}
+          {WORKSPACES.filter((item) => item.group === group).map((item) => {
+            const isActive = activeWorkspace.id === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setNav(item.defaultNav)}
+                aria-current={isActive ? 'page' : undefined}
+                className="nav-item"
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <Icon
+                    name={item.icon}
+                    size={14}
+                    className={isActive ? 'shrink-0 text-brass-400' : 'shrink-0 text-bone-500'}
+                  />
+                  <span className="truncate">{item.label}</span>
+                </span>
+                {item.id === 'governance' && pending > 0 && <Badge tone="warn">{pending}</Badge>}
+                {item.id === 'signals' && exceptions > 0 && <Badge tone="neutral">{exceptions}</Badge>}
+              </button>
+            );
+          })}
         </div>
       ))}
     </nav>
@@ -225,8 +283,9 @@ export default function App() {
   }
 
   const pending = approvals.filter((approval) => approval.status === 'PENDING_APPROVAL').length;
-  const activeLabel = NAV.find((item) => item.id === nav)?.label ?? '';
-  const activeGroup = NAV.find((item) => item.id === nav)?.group ?? '';
+  const activeWorkspace = workspaceFor(nav);
+  const activeLabel = activeWorkspace.label;
+  const activeGroup = activeWorkspace.group;
 
   const signOut = () => {
     setAuthToken(null);
@@ -300,7 +359,7 @@ export default function App() {
 
       <div className="border-t border-bone-100/10 p-2.5">
         <div className="flex items-center gap-2 px-1">
-          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-bone-100/15 bg-bone-100/[0.05] font-mono text-[10px] uppercase text-bone-300">
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-sm border border-bone-100/15 bg-bone-100/[0.05] font-mono text-[10px] uppercase text-bone-300">
             {operator.username.slice(0, 2)}
           </span>
           <span className="min-w-0 flex-1 leading-tight">
@@ -325,6 +384,12 @@ export default function App() {
 
   return (
     <div className="flex min-h-screen bg-ink-950 text-bone-100">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-sm focus:border focus:border-brass-400 focus:bg-ink-900 focus:px-3 focus:py-1.5 focus:font-mono focus:text-[11px] focus:text-brass-200"
+      >
+        Skip to console content
+      </a>
       <aside className="sticky top-0 hidden h-screen w-[228px] shrink-0 border-r border-bone-100/10 lg:block">
         {sidebar}
       </aside>
@@ -358,15 +423,15 @@ export default function App() {
             <Icon name="menu" size={17} />
           </button>
 
-          <div className="flex min-w-0 items-baseline gap-2">
-            <span className="truncate text-[13px] font-semibold tracking-[-0.01em] text-bone-50">{activeLabel}</span>
-            <span className="hidden font-mono text-[9px] uppercase tracking-[0.16em] text-bone-500 sm:inline">
+          <div className="flex shrink-0 items-baseline gap-2">
+            <span className="whitespace-nowrap text-[13px] font-semibold tracking-[-0.01em] text-bone-50">{activeLabel}</span>
+            <span className="hidden font-mono text-[9px] uppercase tracking-[0.16em] text-bone-500 xl:inline">
               {activeGroup}
             </span>
           </div>
 
-          <div className="ml-auto flex items-center gap-3 sm:gap-4">
-            <div className="hidden items-center gap-3 md:flex">
+          <div className="ml-auto flex min-w-0 items-center gap-2.5 sm:gap-3">
+            <div className="hidden items-center gap-2.5 xl:flex">
               <HealthChip label="Dolibarr" status={status?.dolibarr.status} />
               <span className="h-3 w-px bg-bone-100/12" aria-hidden="true" />
               <HealthChip label="Gitea" status={status?.gitea.status} />
@@ -414,8 +479,41 @@ export default function App() {
           </div>
         )}
 
-        <main className="min-w-0 flex-1 px-3 py-4 sm:px-5 sm:py-5">
+        <main id="main-content" className="min-w-0 flex-1 px-3 py-4 sm:px-5 sm:py-5">
           <div className="mx-auto w-full max-w-[1440px]">
+            {activeWorkspace.tabs.length > 0 && (
+              <div
+                role="tablist"
+                aria-label={`${activeWorkspace.label} views`}
+                className="mb-4 flex flex-wrap items-center gap-1 border-b border-bone-100/10 pb-2.5"
+              >
+                {activeWorkspace.tabs.map((tab) => {
+                  const selected = nav === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      onClick={() => setNav(tab.id)}
+                      className={`rounded-sm border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                        selected
+                          ? 'border-brass-400/50 bg-brass-500/10 text-brass-200'
+                          : 'border-transparent text-bone-400 hover:border-bone-100/10 hover:text-bone-200'
+                      }`}
+                    >
+                      <span>{tab.label}</span>
+                      {tab.id === 'approvals' && pending > 0 && (
+                        <span className="ml-1.5 font-mono text-[10px] text-brass-400">({pending})</span>
+                      )}
+                      {tab.id === 'exceptions' && exceptions.length > 0 && (
+                        <span className="ml-1.5 font-mono text-[10px] text-bone-400">({exceptions.length})</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             {nav === 'workbench' && <WorkbenchView status={status} seed={seed} onApprovalsChanged={loadCore} />}
             {nav === 'council' && <CouncilView operator={operator} />}
             {nav === 'timeline' && <ChangeTimelineView onInvestigate={investigate} />}

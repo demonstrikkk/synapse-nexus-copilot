@@ -228,7 +228,7 @@ export function WorkbenchView({
                   <span className="w-6 shrink-0 tabular-nums text-bone-500">
                     {String(event.sequence ?? index + 1).padStart(2, '0')}
                   </span>
-                  <span className="w-[92px] shrink-0 truncate uppercase tracking-[0.08em] text-brass-400/80">
+                  <span className="w-[156px] shrink-0 truncate uppercase tracking-[0.08em] text-brass-400/80">
                     {line.label}
                   </span>
                   <span className="truncate text-bone-400">{line.detail}</span>

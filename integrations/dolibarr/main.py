@@ -205,3 +205,41 @@ def list_supplier_orders(
     except DolibarrError as exc:
         raise _fail(exc) from exc
     return {"supplier_orders": rows, "count": len(rows)}
+
+
+@app.get("/products/{product_id}/purchase-prices")
+def get_product_purchase_prices(product_id: int) -> dict:
+    """Get purchase prices (supplier prices) for a product.
+
+    Returns the list of suppliers who sell this product with their prices.
+    """
+    client = _client()
+    try:
+        suppliers = client.product_suppliers(product_id)
+    except DolibarrError as exc:
+        raise _fail(exc) from exc
+    return {"purchase_prices": suppliers, "count": len(suppliers)}
+
+
+@app.get("/suppliers/{supplier_id}/products")
+def get_supplier_products(supplier_id: int, limit: int = Query(50, ge=1, le=200)) -> dict:
+    """Get products available from a supplier.
+
+    Returns the list of products this supplier sells with their prices.
+    """
+    client = _client()
+    try:
+        params = {"supplier": supplier_id, "limit": limit}
+        rows = client._request("GET", "/products", params=params)
+    except DolibarrError as exc:
+        raise _fail(exc) from exc
+    products = []
+    for row in rows or []:
+        if isinstance(row, dict):
+            products.append({
+                "product_id": row.get("id"),
+                "ref": row.get("ref"),
+                "label": row.get("label"),
+                "buy_price": row.get("fourn_price") or row.get("fourn_unitprice"),
+            })
+    return {"products": products, "count": len(products)}
