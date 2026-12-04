@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { api } from '../api';
 import type {
   CapabilityRegistryList,
@@ -37,26 +37,35 @@ export function IntegrationsView({
   const [output, setOutput] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [registry, setRegistry] = useState<CapabilityRegistryList | null>(null);
+  const [registryVersion, setRegistryVersion] = useState<number | undefined>(undefined);
+  const [expandedCapability, setExpandedCapability] = useState<string | null>(null);
 
-  const loadRegistry = () => {
+  const loadRegistry = (version: number | undefined = registryVersion) => {
     api
-      .capabilityRegistry()
+      .capabilityRegistry(version)
       .then(setRegistry)
       .catch((err) => setError(err instanceof Error ? err.message : String(err)));
   };
 
   useEffect(() => {
-    loadRegistry();
-  }, []);
+    loadRegistry(registryVersion);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [registryVersion]);
 
   const canReview = operator?.role === 'admin' || operator?.role === 'operations_manager';
 
   const review = async (capabilityId: string, enabled: boolean, version: number) => {
+    const prompt = enabled
+      ? `Enable ${capabilityId}? It becomes available to adaptive investigations and its output can be cited as evidence.`
+      : `Disable ${capabilityId}? Investigations will stop invoking it immediately.`;
+    if (!window.confirm(prompt)) {
+      return;
+    }
     setBusy(`review:${capabilityId}`);
     setError(null);
     try {
       await api.reviewCapability(capabilityId, enabled, version);
-      loadRegistry();
+      loadRegistry(version);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -308,15 +317,52 @@ export function IntegrationsView({
       ))}
 
       <Panel
-        title="Capability registry"
+        title="Capability Studio"
         subtitle="Versioned tool contracts adopted from real Synapse builds. A newly discovered tool starts disabled until an operator reviews it."
         actions={
-          <Badge tone="neutral">
-            v{registry?.version ?? '—'} · {registry?.capabilities.length ?? 0} tools
-          </Badge>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {registry && registry.versions.length > 1 && (
+              <label className="flex items-center gap-1.5 font-mono text-[9px] uppercase tracking-[0.1em] text-bone-500">
+                <span>Registry</span>
+                <select
+                  value={registry.version}
+                  onChange={(event) => setRegistryVersion(Number(event.target.value))}
+                  className="rounded-sm border border-bone-100/15 bg-ink-950 px-1.5 py-1 font-mono text-[10px] text-bone-200"
+                >
+                  {registry.versions.map((version) => (
+                    <option key={version.registry_version} value={version.registry_version}>
+                      v{version.registry_version}
+                      {version.registry_version === registry.active_version ? ' (active)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <Badge tone="neutral">
+              v{registry?.version ?? '—'} · {registry?.capabilities.length ?? 0} tools
+            </Badge>
+          </div>
         }
         flush
       >
+        {registry && registry.version !== registry.active_version && (
+          <div className="flex flex-wrap items-center gap-2 border-b border-brass-500/20 bg-brass-500/[0.06] px-4 py-2 text-[10px] leading-relaxed text-brass-200">
+            <Icon name="clock" size={11} />
+            Viewing historical registry v{registry.version}. The active registry is v{registry.active_version}; enable or
+            disable from the active version.
+          </div>
+        )}
+        {(() => {
+          const pendingReview = registry?.capabilities.filter((row) => row.review_status !== 'APPROVED').length ?? 0;
+          if (pendingReview === 0) return null;
+          return (
+            <div className="flex flex-wrap items-center gap-2 border-b border-brass-500/20 bg-brass-500/[0.06] px-4 py-2 text-[10px] leading-relaxed text-brass-200">
+              <Icon name="alert" size={11} />
+              {pendingReview} capabilit{pendingReview === 1 ? 'y is' : 'ies are'} awaiting review. They cannot be invoked
+              by an investigation until enabled.
+            </div>
+          );
+        })()}
         {!registry || registry.capabilities.length === 0 ? (
           <div className="p-4">
             <EmptyState
@@ -326,49 +372,102 @@ export function IntegrationsView({
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[720px] text-left text-[11px]">
+            <table className="w-full min-w-[760px] text-left text-[11px]">
               <thead className="border-b border-bone-100/10">
                 <tr className="label">
                   <th className="px-4 py-2 font-medium">Capability</th>
                   <th className="px-3 py-2 font-medium">Provenance</th>
                   <th className="px-3 py-2 font-medium">Review</th>
                   <th className="px-3 py-2 font-medium">Enabled</th>
-                  <th className="px-4 py-2 font-medium" />
+                  <th className="px-4 py-2 text-right font-medium">Action</th>
                 </tr>
               </thead>
               <tbody>
-                {registry.capabilities.map((row) => (
-                  <tr key={`${row.registry_version}:${row.capability_id}`} className="border-b border-bone-100/[0.06] last:border-b-0">
-                    <td className="px-4 py-2">
-                      <div className="font-mono text-bone-200">{row.capability_id}</div>
-                      <div className="text-[10px] text-bone-500">{row.description || '—'}</div>
-                    </td>
-                    <td className="px-3 py-2">
-                      <Badge tone={row.provenance.includes('mcp') ? 'good' : 'warn'}>{row.provenance}</Badge>
-                    </td>
-                    <td className="px-3 py-2">
-                      <Badge tone={row.review_status === 'APPROVED' ? 'good' : 'warn'}>{row.review_status}</Badge>
-                    </td>
-                    <td className="px-3 py-2">
-                      <Badge tone={row.enabled ? 'good' : 'neutral'}>{row.enabled ? 'yes' : 'no'}</Badge>
-                    </td>
-                    <td className="px-4 py-2 text-right">
-                      <button
-                        type="button"
-                        onClick={() => review(row.capability_id, !row.enabled, row.registry_version)}
-                        disabled={!canReview || busy !== null}
-                        title={canReview ? undefined : 'Only an administrator or operations manager can review capabilities.'}
-                        className="btn btn-sm"
-                      >
-                        {busy === `review:${row.capability_id}`
-                          ? 'Saving…'
-                          : row.enabled
-                            ? 'Disable'
-                            : 'Enable'}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {registry.capabilities.map((row) => {
+                  const expanded = expandedCapability === row.capability_id;
+                  const detailId = `capability-detail-${row.capability_id.replace(/[^a-zA-Z0-9_-]/g, '-')}`;
+                  return (
+                    <Fragment key={`${row.registry_version}:${row.capability_id}`}>
+                      <tr className="border-b border-bone-100/[0.06] last:border-b-0">
+                        <td className="px-4 py-2">
+                          <div className="flex items-start gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setExpandedCapability(expanded ? null : row.capability_id)}
+                              aria-expanded={expanded}
+                              aria-controls={detailId}
+                              aria-label={`${expanded ? 'Hide' : 'Show'} details for ${row.capability_id}`}
+                              className="mt-0.5 rounded-sm p-0.5 text-bone-500 transition-colors hover:text-bone-200"
+                            >
+                              <Icon
+                                name="chevron"
+                                size={12}
+                                className={expanded ? 'rotate-180 transition-transform' : 'transition-transform'}
+                              />
+                            </button>
+                            <div className="min-w-0">
+                              <div className="font-mono text-bone-200">{row.capability_id}</div>
+                              <div className="text-[10px] text-bone-500">{row.description || '—'}</div>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-3 py-2">
+                          <Badge tone={row.provenance.includes('mcp') ? 'good' : 'warn'}>{row.provenance}</Badge>
+                        </td>
+                        <td className="px-3 py-2">
+                          <Badge tone={row.review_status === 'APPROVED' ? 'good' : 'warn'}>{row.review_status}</Badge>
+                        </td>
+                        <td className="px-3 py-2">
+                          <Badge tone={row.enabled ? 'good' : 'neutral'}>{row.enabled ? 'yes' : 'no'}</Badge>
+                        </td>
+                        <td className="px-4 py-2 text-right">
+                          <button
+                            type="button"
+                            onClick={() => review(row.capability_id, !row.enabled, row.registry_version)}
+                            disabled={!canReview || busy !== null || row.registry_version !== registry.active_version}
+                            title={
+                              row.registry_version !== registry.active_version
+                                ? 'Switch to the active registry version to change a capability.'
+                                : canReview
+                                  ? undefined
+                                  : 'Only an administrator or operations manager can review capabilities.'
+                            }
+                            className="btn btn-sm"
+                          >
+                            {busy === `review:${row.capability_id}`
+                              ? 'Saving…'
+                              : row.enabled
+                                ? 'Disable'
+                                : 'Enable'}
+                          </button>
+                        </td>
+                      </tr>
+                      {expanded && (
+                        <tr id={detailId} className="border-b border-bone-100/[0.06] bg-ink-950/40 last:border-b-0">
+                          <td colSpan={5} className="px-4 py-3">
+                            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                              <KeyValue label="Tool name" mono>
+                                {row.tool_name || '—'}
+                              </KeyValue>
+                              <KeyValue label="System" mono>
+                                {row.system || '—'}
+                              </KeyValue>
+                              <KeyValue label="Adopted from build" mono>
+                                {row.build_id || '—'}
+                              </KeyValue>
+                              <KeyValue label="Reviewer">
+                                {row.reviewed_by ? `${row.reviewed_by} · ${row.reviewed_at ?? ''}` : 'not reviewed'}
+                              </KeyValue>
+                            </div>
+                            <p className="mt-2 text-[10px] leading-relaxed text-bone-500">
+                              {row.description || 'No description was recorded for this capability.'}
+                            </p>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
               </tbody>
             </table>
           </div>

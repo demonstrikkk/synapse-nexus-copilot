@@ -22,9 +22,16 @@ overwritten.
 | Variable | Purpose |
 |---|---|
 | `NEXUS_MODE` | `live` (default) or `degraded` |
+| `NEXUS_ENV` | `development` (default), `test`, `staging`, `production`. `NEXUS_DEMO_SEED=true` is refused outside development/test |
+| `NEXUS_DEMO_SEED` | Seed the three demo operators. Demo-only; never enable in production |
+| `NEXUS_INVESTIGATION_MODE` | `auto`, `strict_synapse` (default when `NEXUS_MODE=live`), or `diagnostic_direct` |
+| `NEXUS_ALLOW_DEGRADED` | Allow the API to start when a dependency is missing (default `true`) |
 | `SYNAPSE_JWT_SECRET` | Signs login JWTs. `python -c "import secrets;print(secrets.token_urlsafe(48))"` |
 | `SYNAPSE_APPROVAL_SECRET` | HMAC key for approval records. Generate separately from the JWT secret |
 | `SYNAPSE_CONTROL_DB_PATH` | Optional control-plane SQLite path; blank uses `data/synapse_control.db` |
+| `NEXUS_RATE_LIMIT_PER_MINUTE` | In-process sliding-window limit per client + credential hash. Default `300`; `0` disables |
+| `NEXUS_WEBHOOK_SECRET` | Shared secret for `POST /api/nexus/changes/ingest`. Unset means the route returns `503` |
+| `NEXUS_COUNCIL_ENABLED` | Enables the opt-in council routes. Default `false` |
 | `NEXUS_MAX_TOOL_CALLS` | Investigation tool-call budget (default 12) |
 | `NEXUS_MAX_INVESTIGATION_SECONDS` | Wall-clock budget (default 90) |
 | `NEXUS_MAX_STEPS` | Step budget (default 10) |
@@ -175,9 +182,12 @@ copies the control database, starts its own API on port 8010, reuses the
 adapters on 8121/8122, and removes the records it creates.
 
 ```powershell
-.\.venv\Scripts\python.exe scripts\verify_end_to_end.py          # 46 checks, exit 0
+.\.venv\Scripts\python.exe scripts\verify_end_to_end.py          # exit 0 on success
 .\.venv\Scripts\python.exe scripts\verify_end_to_end.py --keep   # leave the stack up
 ```
+
+The detailed `/api/nexus/status` payload needs an operator token. The sign-in
+screen uses the public, secret-free `GET /api/nexus/health` summary instead.
 
 ## Local stack used for verification
 
@@ -185,9 +195,9 @@ adapters on 8121/8122, and removes the records it creates.
 |---|---|---|
 | Dolibarr 24.0.3 | http://127.0.0.1:8081 | `nexusadmin` / `NexusDesk!2026` |
 | Gitea 28.4.0 | http://127.0.0.1:3000 | `nexus-admin` / `nexus-desk-2026` |
-| MariaDB 11.4.14 | `127.0.0.1:3307` | `dolibarr` / `dolibarr-local-2026` |
+| MariaDB 11.4.14 | `127.0.0.1:3307` | `dolibarr` / `dolibarrpass` |
 | Adapters | `:8121` (Dolibarr), `:8122` (Gitea) | read credentials only |
-| API + console | `http://127.0.0.1:8000` | seeded users below |
+| API + console | `http://127.0.0.1:8000` (or `:8010` when 8000 is taken) | seeded users below |
 
 Control-plane users (seeded in `data/synapse_control.db`):
 
@@ -197,8 +207,38 @@ Control-plane users (seeded in `data/synapse_control.db`):
 | `arjun.mehta` | `finance-2026` | `finance_approver` |
 | `junior.analyst` | `analyst-2026` | `analyst` |
 
+### Dolibarr bootstrap
+
+A headless auto-install can finish with the API module disabled, the core
+permission rows missing and no order-numbering model. The repository carries an
+idempotent bootstrap that fixes all three and stores the API keys (Dolibarr
+encrypts the key column, so it cannot be set over REST):
+
+```powershell
+docker cp scripts/vendor_bootstrap_dolibarr.php nexus-dolibarr:/tmp/bootstrap.php
+docker exec -e NEXUS_READ_KEY=$env:DOLIBARR_API_KEY `
+  -e NEXUS_WRITE_KEY=$env:DOLIBARR_WRITE_API_KEY `
+  nexus-dolibarr php /tmp/bootstrap.php
+```
+
+### Gitea bootstrap
+
+```powershell
+docker exec -u git nexus-gitea gitea admin user create --username nexus-admin `
+  --password '<password>' --email admin@nexus.local --admin --must-change-password=false
+docker exec -u git nexus-gitea gitea admin user generate-access-token `
+  -u nexus-admin -t nexus-read --scopes "read:issue,read:repository,read:user" --raw
+docker exec -u git nexus-gitea gitea admin user generate-access-token `
+  -u nexus-admin -t nexus-write `
+  --scopes "write:issue,read:issue,read:repository,read:user,write:repository" --raw
+```
+
+Then create the `nexus-admin/support` repository with the write token and run
+`scripts/seed_vendors.py`.
+
 ## What is not configured here
 
-Nothing in the live path is missing. The hosted Synapse servers, both vendor
-instances, both credential pairs, Groq, and SIE are all live in this workspace.
-`GET /api/nexus/health` reports each one explicitly; nothing is inferred.
+The local workspace has the hosted Synapse servers, both vendor instances, both
+credential pairs, Groq and SIE live. `GET /api/nexus/health` reports whether each
+dependency is reachable; `GET /api/nexus/status` adds configuration and counts
+for a signed-in operator. Neither endpoint invents a status.

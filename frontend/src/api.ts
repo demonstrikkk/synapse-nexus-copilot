@@ -15,8 +15,12 @@ import type {
   IntegrationsResponse,
   Investigation,
   InvestigationSummary,
+  HealthResponse,
   Observability,
   Operator,
+  RelationshipResponse,
+  SourceChangeEvent,
+  ChangeImpact,
   StatusResponse,
   StreamEvent,
 } from './types';
@@ -77,8 +81,10 @@ export const api = {
     post<{ stream_token: string; expires_in: number }>('/api/auth/stream-token'),
 
   status: () => get<StatusResponse>('/api/nexus/status'),
+  health: () => get<HealthResponse>('/api/nexus/health'),
   capabilities: () => get<CapabilityRegistryResponse>('/api/nexus/capabilities'),
-  capabilityRegistry: () => get<CapabilityRegistryList>('/api/nexus/capabilities/registry'),
+  capabilityRegistry: (version?: number) =>
+    get<CapabilityRegistryList>(`/api/nexus/capabilities/registry${version ? `?version=${version}` : ''}`),
   reviewCapability: (capabilityId: string, enabled: boolean, version?: number) =>
     post<{ capability: CapabilityRegistryRow; registry_version: number }>(
       `/api/nexus/capabilities/${encodeURIComponent(capabilityId)}/review`,
@@ -119,6 +125,24 @@ export const api = {
   customer360: (id: string) => get<Customer360>(`/api/nexus/customers/${encodeURIComponent(id)}/360`),
 
   observability: () => get<Observability>('/api/nexus/observability'),
+
+  relationships: (verificationStatus?: string) =>
+    get<RelationshipResponse>(
+      `/api/nexus/relationships${verificationStatus ? `?verification_status=${encodeURIComponent(verificationStatus)}` : ''}`
+    ),
+
+  listChanges: (sourceSystem?: string) =>
+    get<{ events: SourceChangeEvent[]; ordering: string }>(
+      `/api/nexus/changes${sourceSystem ? `?source_system=${encodeURIComponent(sourceSystem)}` : ''}`
+    ),
+  getChange: (eventId: string) =>
+    get<{ event: SourceChangeEvent; impact: ChangeImpact }>(
+      `/api/nexus/changes/${encodeURIComponent(eventId)}`
+    ),
+  refreshChange: (eventId: string) =>
+    post<{ event: SourceChangeEvent; impact: ChangeImpact }>(
+      `/api/nexus/changes/${encodeURIComponent(eventId)}/refresh`
+    ),
   benchmark: (capability: string, args: Record<string, unknown>) =>
     post<BenchmarkResponse>('/api/nexus/benchmark', { capability, arguments: args }),
 

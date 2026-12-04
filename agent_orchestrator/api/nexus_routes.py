@@ -7,6 +7,7 @@ longer used by the product UI.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import os
 import time
@@ -14,12 +15,12 @@ from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from ..auth import require_authenticated_user
 from ..config import ConfigError, get_settings
-from ..control_db import get_conn, record_audit, utc_now
+from ..control_db import get_conn, record_audit, utc_now, verify_audit_chain
 from ..evidence.model import load_evidence
 from ..governance.approval import ApprovalError, SUPPORTED_ACTIONS
 from ..integrations.mcp_hub import MCPHubError, get_hub
@@ -71,6 +72,16 @@ class BenchmarkRequest(BaseModel):
 class CapabilityReviewRequest(BaseModel):
     enabled: bool
     version: Optional[int] = None
+
+
+class ChangeEventRequest(BaseModel):
+    source_system: str = Field(..., pattern="^(dolibarr|gitea)$")
+    source_object_type: str = Field(..., min_length=1, max_length=50)
+    source_record_id: str = Field(..., min_length=1, max_length=200)
+    change_type: str = Field(..., min_length=1, max_length=50)
+    occurred_at: str = Field(..., min_length=10, max_length=40)
+    delivery_id: Optional[str] = Field(default=None, max_length=200)
+    payload: Dict[str, Any] = Field(default_factory=dict)
 
 
 # --------------------------------------------------------------------- helpers
@@ -138,6 +149,39 @@ def status() -> Dict[str, Any]:
     return health
 
 
+@router.get("/health")
+def public_health() -> Dict[str, Any]:
+    """Secret-free control-plane summary for the sign-in screen.
+
+    The full ``/status`` payload includes configuration snapshots and counts and
+    is reserved for authenticated operators. This endpoint only reports whether
+    each dependency is reachable so an unauthenticated client can render the
+    real state instead of an empty placeholder.
+    """
+    health = _runtime().health()
+    synapse = health.get("synapse", {})
+    return {
+        "mode": health.get("mode"),
+        "dolibarr": {"status": health.get("dolibarr", {}).get("status")},
+        "gitea": {"status": health.get("gitea", {}).get("status")},
+        "synapse": {
+            "status": synapse.get("status"),
+            "mcp": {
+                "hosted_ready": (synapse.get("mcp") or {}).get("hosted_ready"),
+                "transport_mode": (synapse.get("mcp") or {}).get("transport_mode"),
+            },
+        },
+        "llm": {
+            "status": health.get("llm", {}).get("status"),
+            "provider": health.get("llm", {}).get("provider"),
+            "model": health.get("llm", {}).get("model"),
+        },
+        "council": {"status": health.get("council", {}).get("status")},
+        "missing_live_requirements": health.get("missing_live_requirements", []),
+        "missing_write_requirements": health.get("missing_write_requirements", []),
+    }
+
+
 @router.get("/capabilities")
 def capabilities() -> Dict[str, Any]:
     rt = _runtime()
@@ -181,6 +225,19 @@ def capability_registry(version: Optional[int] = None) -> Dict[str, Any]:
     }
 
 
+@router.get("/audit/verify")
+def verify_audit(
+    limit: int = Query(5000, ge=1, le=50000),
+    user: Dict[str, Any] = Depends(require_authenticated_user),
+) -> Dict[str, Any]:
+    if user["role"] not in {"admin", "operations_manager"}:
+        raise HTTPException(
+            status_code=403,
+            detail="Only an administrator or operations manager can verify audit integrity.",
+        )
+    return verify_audit_chain(limit=limit)
+
+
 @router.get("/relationships")
 def relationships(
     investigation_id: Optional[str] = None,
@@ -195,6 +252,89 @@ def relationships(
             limit=limit,
         ),
     }
+
+
+@router.get("/changes")
+def list_changes(
+    source_system: Optional[str] = None,
+    limit: int = Query(100, ge=1, le=500),
+    user: Dict[str, Any] = Depends(require_authenticated_user),
+) -> Dict[str, Any]:
+    return {
+        "events": repository.list_source_changes(limit=limit, source_system=source_system),
+        "ordering": "received_at DESC; per-record sequence is authoritative",
+    }
+
+
+@router.post("/changes/ingest")
+def ingest_change(req: ChangeEventRequest, request: Request) -> JSONResponse:
+    """Receive a normalized vendor change event.
+
+    Vendors cannot present a Nexus JWT, so this one public route is guarded by a
+    shared secret and is idempotent by construction: a retried delivery returns
+    the original event instead of creating a second one.
+    """
+    settings = get_settings()
+    if not settings.webhook_secret:
+        raise HTTPException(
+            status_code=503,
+            detail="Webhook ingestion is disabled: set NEXUS_WEBHOOK_SECRET.",
+        )
+    supplied = request.headers.get("x-nexus-webhook-secret", "")
+    if not hmac.compare_digest(supplied, settings.webhook_secret):
+        raise HTTPException(status_code=401, detail="Invalid webhook secret.")
+
+    event = repository.record_source_change(
+        source_system=req.source_system,
+        source_object_type=req.source_object_type,
+        source_record_id=req.source_record_id,
+        change_type=req.change_type,
+        occurred_at=req.occurred_at,
+        payload=req.payload,
+        delivery_id=req.delivery_id,
+    )
+    return JSONResponse(
+        status_code=200 if event["duplicate"] else 202,
+        content={"event": event, "duplicate": event["duplicate"]},
+    )
+
+
+@router.get("/changes/{event_id}")
+def get_change(
+    event_id: str,
+    user: Dict[str, Any] = Depends(require_authenticated_user),
+) -> Dict[str, Any]:
+    event = repository.get_source_change(event_id)
+    if not event:
+        raise HTTPException(status_code=404, detail="Unknown change event.")
+    return {
+        "event": event,
+        "impact": event.get("impact") or repository.source_change_impact(event),
+    }
+
+
+@router.post("/changes/{event_id}/refresh")
+def refresh_change(
+    event_id: str,
+    user: Dict[str, Any] = Depends(require_authenticated_user),
+) -> Dict[str, Any]:
+    if user["role"] not in {"admin", "operations_manager"}:
+        raise HTTPException(
+            status_code=403,
+            detail="Only an administrator or operations manager can refresh a change impact.",
+        )
+    event = repository.refresh_source_change(event_id)
+    if not event:
+        raise HTTPException(status_code=404, detail="Unknown change event.")
+    record_audit(
+        user["username"],
+        user["role"],
+        "change.impact_refreshed",
+        event_id,
+        "OK",
+        {"impact": event.get("impact")},
+    )
+    return {"event": event, "impact": event.get("impact")}
 
 
 @router.post("/capabilities/{capability_id}/review")

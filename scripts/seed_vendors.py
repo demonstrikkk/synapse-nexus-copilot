@@ -46,7 +46,7 @@ class Dolibarr:
             raise SeedError("DOLIBARR_BASE_URL and DOLIBARR_WRITE_API_KEY are required.")
         self.client = httpx.Client(
             base_url=base_url.rstrip("/") + "/api/index.php",
-            headers={"DOLAPIKEY": api_key, "Accept": "application/json"},
+            headers={"DOLAPIKEY": api_key, "Accept": "application/json", "Accept-Encoding": "identity"},
             timeout=30.0,
         )
 
@@ -56,6 +56,10 @@ class Dolibarr:
 
     def post(self, path: str, body: Dict[str, Any]) -> Any:
         response = self.client.post(path, json=body)
+        return self._decode(response)
+
+    def put(self, path: str, body: Dict[str, Any]) -> Any:
+        response = self.client.put(path, json=body)
         return self._decode(response)
 
     def _decode(self, response: httpx.Response) -> Any:
@@ -262,14 +266,26 @@ def ensure_purchase_price(dol: Dolibarr, *, product_id: int, supplier_id: int, b
 def find_open_order(dol: Dolibarr, *, customer_id: int) -> Optional[Dict[str, Any]]:
     rows = dol.get("orders", sqlfilters=f"(fk_soc:=:{customer_id})", limit=10) or []
     for row in rows:
-        if int(row.get("statut") or 0) >= 1:
+        # 0 = draft, 1 = validated, 2 = shipped, 3 = delivered. A draft is
+        # reused and validated rather than duplicated when a previous seed run
+        # stopped between creation and validation.
+        if int(row.get("statut") or 0) >= 0 and int(row.get("statut") or 0) < 3:
             return row
     return None
+
+
+def validate_order(dol: Dolibarr, order_id: int) -> None:
+    dol.post(f"/orders/{order_id}/validate", {})
 
 
 def create_sales_order(dol: Dolibarr, *, customer_id: int, lines: List[Dict[str, Any]], note: str) -> Dict[str, Any]:
     existing = find_open_order(dol, customer_id=customer_id)
     if existing:
+        order_id = int(existing["id"])
+        if int(existing.get("statut") or 0) == 0:
+            validate_order(dol, order_id)
+            existing = dol.get(f"/orders/{order_id}")
+            print(f"  sales order {existing.get('ref')} validated (resumed)")
         return existing
     import time as _time
 
@@ -292,7 +308,7 @@ def create_sales_order(dol: Dolibarr, *, customer_id: int, lines: List[Dict[str,
                 "tva_tx": 20,
             },
         )
-    dol.post(f"/orders/{order_id}/validate", {})
+    validate_order(dol, order_id)
     order = dol.get(f"/orders/{order_id}")
     print(f"  sales order {order.get('ref')} created for thirdparty {customer_id}")
     return order
@@ -363,7 +379,8 @@ def main() -> int:
                     "title": issue_title,
                     "body": (
                         f"Customer reports that {order.get('ref')} has not shipped.\n\n"
-                        "They need 30 rotor assemblies for a production line restart."
+                        "They need 30 rotor assemblies for a production line restart.\n"
+                        "Affected component: SKU-ROTOR-01"
                     ),
                     "labels": [1, 3] if False else None,
                 },
@@ -407,6 +424,37 @@ def main() -> int:
                 label["id"]
                 for label in gitea.labels()
                 if label.get("name") in {"cust:CU-NORTH-002", "priority/normal", "desk"}
+            ]
+            gitea.request(
+                "PUT",
+                f"/repos/{gitea.owner}/{gitea.repo}/issues/{issue['number']}/labels",
+                {"labels": label_ids},
+            )
+
+        third_title = "Apex Components - packaging spec question"
+        existing = gitea.find_issue(third_title)
+        if existing is None:
+            gitea.request(
+                "POST",
+                f"/repos/{gitea.owner}/{gitea.repo}/issues",
+                {
+                    "title": third_title,
+                    "body": (
+                        "Apex asks whether the packaging on their last delivery is suitable "
+                        "for a two-week line restart. No product code was supplied."
+                    ),
+                },
+            )
+            print(f"  issue '{third_title}' created")
+        else:
+            print(f"  issue '{third_title}' already present (#{existing.get('number')})")
+
+        issue = gitea.find_issue(third_title)
+        if issue:
+            label_ids = [
+                label["id"]
+                for label in gitea.labels()
+                if label.get("name") in {"cust:CU-APEX-001", "priority/normal", "desk"}
             ]
             gitea.request(
                 "PUT",

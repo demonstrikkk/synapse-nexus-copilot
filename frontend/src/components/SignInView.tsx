@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, setAuthToken } from '../api';
-import type { Operator, StatusResponse } from '../types';
+import type { HealthResponse, Operator } from '../types';
 import { Icon } from './icons';
 import { StatusPill } from './ui';
 
@@ -21,10 +21,10 @@ export function SignInView({
   const [password, setPassword] = useState('ops-manager-2026');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState<StatusResponse | null>(null);
+  const [status, setStatus] = useState<HealthResponse | null>(null);
 
   useEffect(() => {
-    api.status().then(setStatus).catch(() => undefined);
+    api.health().then(setStatus).catch(() => undefined);
   }, []);
 
   const submit = async (user: string, pass: string) => {

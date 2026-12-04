@@ -16,6 +16,7 @@ os.environ.setdefault("NEXUS_COUNCIL_ENABLED", "false")
 # The live default is strict Synapse reads. The suite exercises the direct
 # adapter path deliberately, so it opts into the diagnostic mode here.
 os.environ.setdefault("NEXUS_INVESTIGATION_MODE", "diagnostic_direct")
+os.environ.setdefault("NEXUS_RATE_LIMIT_PER_MINUTE", "0")
 
 # A deterministic signing secret keeps tests independent of .env.local while
 # still exercising the real HMAC code paths.

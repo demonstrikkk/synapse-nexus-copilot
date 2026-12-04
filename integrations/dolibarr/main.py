@@ -151,6 +151,48 @@ def get_sales_order(order_id: int) -> dict:
         raise _fail(exc) from exc
 
 
+@app.get("/stock/risk")
+def stock_risk(limit: int = Query(200, ge=1, le=500)) -> dict:
+    """List products at or below their reorder level with a deterministic deficit.
+
+    This is a real read-only view over live Dolibarr stock. It exists so an
+    investigation can ask one question ("what is short?") instead of fetching the
+    whole catalogue and recomputing the threshold in several places. The formula
+    is returned with the rows so a consumer never has to guess it.
+    """
+    client = _client()
+    try:
+        rows = client.list_products(limit=limit)
+    except DolibarrError as exc:
+        raise _fail(exc) from exc
+
+    at_risk = []
+    for row in rows:
+        try:
+            reorder = float(row.get("reorder_level") or 0)
+            stock = float(row.get("stock") or 0)
+        except (TypeError, ValueError):
+            continue
+        if reorder <= 0 or stock > reorder:
+            continue
+        deficit = round(reorder - stock, 4)
+        at_risk.append(
+            {
+                **row,
+                "deficit": deficit,
+                "severity": "CRITICAL" if stock <= reorder * 0.5 else "LOW",
+            }
+        )
+
+    at_risk.sort(key=lambda item: item["deficit"], reverse=True)
+    return {
+        "products": at_risk,
+        "count": len(at_risk),
+        "evaluated": len(rows),
+        "formula": "at risk when reorder_level > 0 and stock <= reorder_level; deficit = reorder_level - stock",
+    }
+
+
 @app.get("/supplier-orders")
 def list_supplier_orders(
     supplier_id: int = Query(0, description="Dolibarr supplier id"),

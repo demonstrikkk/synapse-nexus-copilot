@@ -18,7 +18,7 @@ DEFAULT_CONTROL_DB = Path(__file__).resolve().parents[1] / "data" / "synapse_con
 # Explicit, monotonic schema history. Each version is applied once and recorded;
 # the previous code recorded only 3 and 4 while comments described later
 # migrations, which made an audit of the database misleading.
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 11
 
 
 def get_control_db_path() -> Path:
@@ -176,7 +176,9 @@ def init_control_db() -> None:
             resource TEXT NOT NULL,
             outcome TEXT NOT NULL,
             details_json TEXT NOT NULL,
-            timestamp TEXT NOT NULL
+            timestamp TEXT NOT NULL,
+            prev_hash TEXT NOT NULL DEFAULT '',
+            entry_hash TEXT NOT NULL DEFAULT ''
         );
 
         CREATE TABLE IF NOT EXISTS automation_state (
@@ -359,6 +361,31 @@ def init_control_db() -> None:
             ON relationships (target_system, target_record_id);
         CREATE INDEX IF NOT EXISTS idx_relationships_investigation
             ON relationships (investigation_id);
+
+        -- v10: durable, deduplicated change events. Vendors push or an operator
+        -- replays them; the ledger is the ordering authority so a retried
+        -- delivery can never be counted twice or reordered silently.
+        CREATE TABLE IF NOT EXISTS source_change_events (
+            event_id TEXT PRIMARY KEY,
+            dedup_key TEXT NOT NULL UNIQUE,
+            source_system TEXT NOT NULL,
+            source_object_type TEXT NOT NULL,
+            source_record_id TEXT NOT NULL,
+            change_type TEXT NOT NULL,
+            occurred_at TEXT NOT NULL,
+            received_at TEXT NOT NULL,
+            sequence INTEGER NOT NULL,
+            delivery_id TEXT,
+            status TEXT NOT NULL,
+            payload TEXT NOT NULL DEFAULT '{}',
+            impact TEXT NOT NULL DEFAULT '{}',
+            refreshed_at TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_source_change_record
+            ON source_change_events (source_system, source_record_id, sequence);
+        CREATE INDEX IF NOT EXISTS idx_source_change_received
+            ON source_change_events (received_at DESC);
         """
     )
 
@@ -368,6 +395,15 @@ def init_control_db() -> None:
     approval_columns = {row[1] for row in cur.execute("PRAGMA table_info(approvals)").fetchall()}
     if "canonical_json" not in approval_columns:
         cur.execute("ALTER TABLE approvals ADD COLUMN canonical_json TEXT NOT NULL DEFAULT '{}'")
+
+    # v11: tamper-evident audit chain. Existing rows keep an empty hash; the
+    # verifier reports a chain break at that boundary rather than pretending the
+    # historical entries were chained.
+    audit_columns = {row[1] for row in cur.execute("PRAGMA table_info(audit_events)").fetchall()}
+    if "prev_hash" not in audit_columns:
+        cur.execute("ALTER TABLE audit_events ADD COLUMN prev_hash TEXT NOT NULL DEFAULT ''")
+    if "entry_hash" not in audit_columns:
+        cur.execute("ALTER TABLE audit_events ADD COLUMN entry_hash TEXT NOT NULL DEFAULT ''")
 
     # v6: the vendor estate moved from ERPNext/Zammad to Dolibarr/Gitea. Rename
     # the stored cross-system identifiers so an audit reads truthfully.
@@ -434,15 +470,114 @@ def init_control_db() -> None:
     conn.close()
 
 
+def _audit_material(
+    audit_id: str,
+    actor: str,
+    actor_role: str,
+    action: str,
+    resource: str,
+    outcome: str,
+    details_json: str,
+    timestamp: str,
+    prev_hash: str,
+) -> str:
+    return "|".join(
+        [prev_hash, audit_id, actor, actor_role, action, resource, outcome, details_json, timestamp]
+    )
+
+
 def record_audit(actor: str, actor_role: str, action: str, resource: str, outcome: str, details: Dict[str, Any]) -> None:
     conn = get_conn()
-    audit_id = f"AUD-{uuid.uuid4().hex[:8].upper()}"
-    conn.execute(
-        "INSERT INTO audit_events VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        (audit_id, actor, actor_role, action, resource, outcome, json.dumps(details, default=str), utc_now()),
-    )
-    conn.commit()
-    conn.close()
+    try:
+        audit_id = f"AUD-{uuid.uuid4().hex[:8].upper()}"
+        details_json = json.dumps(details, default=str)
+        timestamp = utc_now()
+        previous = conn.execute(
+            "SELECT entry_hash FROM audit_events ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()
+        prev_hash = previous["entry_hash"] if previous else ""
+        material = _audit_material(
+            audit_id, actor, actor_role, action, resource, outcome, details_json, timestamp, prev_hash
+        )
+        entry_hash = hashlib.sha256(material.encode("utf-8")).hexdigest()
+        conn.execute(
+            "INSERT INTO audit_events "
+            "(audit_id, actor, actor_role, action, resource, outcome, details_json, timestamp, prev_hash, entry_hash) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                audit_id,
+                actor,
+                actor_role,
+                action,
+                resource,
+                outcome,
+                details_json,
+                timestamp,
+                prev_hash,
+                entry_hash,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def verify_audit_chain(limit: int = 5000) -> Dict[str, Any]:
+    """Recompute the audit hash chain and report the first broken link.
+
+    Legacy rows written before the chain existed have an empty hash. They are
+    returned as ``unchained`` rather than counted as verified.
+    """
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM audit_events ORDER BY rowid ASC LIMIT ?", (max(1, min(limit, 50000)),)
+        ).fetchall()
+    finally:
+        conn.close()
+
+    expected_prev = ""
+    checked = 0
+    unchained = 0
+    for row in rows:
+        entry_hash = row["entry_hash"] or ""
+        if not entry_hash:
+            unchained += 1
+            expected_prev = ""
+            continue
+        material = _audit_material(
+            row["audit_id"],
+            row["actor"],
+            row["actor_role"],
+            row["action"],
+            row["resource"],
+            row["outcome"],
+            row["details_json"],
+            row["timestamp"],
+            row["prev_hash"],
+        )
+        recomputed = hashlib.sha256(material.encode("utf-8")).hexdigest()
+        if row["prev_hash"] != expected_prev or recomputed != entry_hash:
+            return {
+                "intact": False,
+                "checked": checked,
+                "unchained": unchained,
+                "broken_at": row["audit_id"],
+                "reason": "prev_hash mismatch"
+                if row["prev_hash"] != expected_prev
+                else "entry hash mismatch",
+            }
+        expected_prev = entry_hash
+        checked += 1
+
+    return {
+        "intact": True,
+        "checked": checked,
+        "unchained": unchained,
+        "broken_at": None,
+        "reason": None,
+        "head": expected_prev,
+    }
 
 
 def get_automation_state() -> Dict[str, Any]:

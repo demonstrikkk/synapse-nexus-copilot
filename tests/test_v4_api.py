@@ -116,6 +116,28 @@ def test_status_reports_counts_and_builds(api):
     assert isinstance(body["builds"], list)
 
 
+def test_public_health_summary_is_secret_free(api):
+    client, _ = api
+    # The sign-in screen needs a dependency summary before it has a token.
+    response = client.get("/api/nexus/health")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert set(body) == {
+        "mode",
+        "dolibarr",
+        "gitea",
+        "synapse",
+        "llm",
+        "council",
+        "missing_live_requirements",
+        "missing_write_requirements",
+    }
+    assert "config" not in body
+    assert "counts" not in body
+    # The detailed operator status remains authenticated.
+    assert client.get("/api/nexus/status").status_code == 401
+
+
 def test_investigation_creates_evidence_and_events(api):
     client, _ = api
     token = _token(client, "maya.lin", "ops-manager-2026")

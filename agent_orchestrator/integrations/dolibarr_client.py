@@ -162,6 +162,9 @@ class DolibarrClient:
             headers={
                 "DOLAPIKEY": self._api_key,
                 "Accept": "application/json",
+                # Dolibarr 24 can return an empty body with a gzip header on some
+                # POST endpoints; asking for identity avoids a decoder error.
+                "Accept-Encoding": "identity",
                 "User-Agent": "synapse-nexus/4",
             },
             timeout=config.timeout_seconds,

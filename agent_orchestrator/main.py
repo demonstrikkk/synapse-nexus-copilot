@@ -7,8 +7,12 @@ Every other route requires a verified Bearer JWT. SSE routes require a
 short-lived, single-use stream token instead of a long-lived JWT in the URL.
 """
 import asyncio
+import collections
+import hashlib
 import json
 import os
+import threading
+import time
 import warnings
 from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, Optional
@@ -47,7 +51,7 @@ ORDERS_URL = os.environ.get("ORDERS_API_URL", "http://127.0.0.1:8101").rstrip("/
 SUPPORT_URL = os.environ.get("SUPPORT_API_URL", "http://127.0.0.1:8102").rstrip("/")
 
 # Deliberately small. Everything else is authenticated by the middleware below.
-PUBLIC_PATHS = {"/", "/console", "/api/auth/login", "/api/auth/stream-token", "/api/health", "/health", "/favicon.ico"}
+PUBLIC_PATHS = {"/", "/console", "/api/auth/login", "/api/auth/stream-token", "/api/health", "/health", "/api/nexus/health", "/favicon.ico", "/api/nexus/changes/ingest"}
 PUBLIC_PREFIXES = ("/assets/", "/fonts/", "/docs", "/openapi.json", "/redoc")
 
 app = FastAPI(title="Synapse Nexus Enterprise Operations Platform", version="4.0.0")
@@ -110,6 +114,47 @@ async def enforce_authentication(request: Request, call_next):
         )
 
     request.state.user = user
+    return await call_next(request)
+
+
+_RATE_BUCKETS: Dict[str, "collections.deque[float]"] = {}
+_RATE_LOCK = threading.Lock()
+
+
+@app.middleware("http")
+async def enforce_rate_limit(request: Request, call_next):
+    """Bound request volume per credential and client address.
+
+    The limiter is intentionally in-process: it protects one deployment from a
+    runaway browser or a retry loop. It is not a substitute for a gateway-level
+    quota in a multi-process deployment, which is documented as such.
+    """
+    settings = get_settings()
+    limit = int(getattr(settings, "rate_limit_per_minute", 0) or 0)
+    path = request.url.path
+    if limit <= 0 or not path.startswith("/api/") or path == "/api/health":
+        return await call_next(request)
+
+    client = request.client.host if request.client else "unknown"
+    authorization = request.headers.get("authorization", "")
+    token_tag = hashlib.sha256(authorization.encode("utf-8")).hexdigest()[:12] if authorization else "anon"
+    key = f"{client}:{token_tag}"
+    now = time.monotonic()
+    with _RATE_LOCK:
+        bucket = _RATE_BUCKETS.setdefault(key, collections.deque())
+        while bucket and now - bucket[0] > 60.0:
+            bucket.popleft()
+        if len(bucket) >= limit:
+            retry_after = max(1, int(60.0 - (now - bucket[0])))
+            return JSONResponse(
+                status_code=429,
+                headers={"Retry-After": str(retry_after)},
+                content={
+                    "detail": f"Rate limit of {limit} requests/minute exceeded.",
+                    "retry_after": retry_after,
+                },
+            )
+        bucket.append(now)
     return await call_next(request)
 
 

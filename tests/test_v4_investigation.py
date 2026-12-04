@@ -4,6 +4,7 @@ import pytest
 
 from agent_orchestrator.control_db import init_control_db
 from agent_orchestrator.evidence.model import load_evidence
+from agent_orchestrator.orchestration.capabilities import Capability, ToolResult
 from agent_orchestrator.orchestration.investigation_engine import InvestigationEngine
 from agent_orchestrator.persistence import repository
 
@@ -92,6 +93,64 @@ def test_inventory_investigation_proposes_supplier_order(db):
     assert action["action_type"] == "dolibarr.create_supplier_order"
     assert action["parameters"]["supplier_id"] == 4
     assert action["parameters"]["lines"][0]["product_ref"] == "SKU-ROTOR-01"
+
+
+def test_discovered_stock_risk_capability_is_invoked_and_cited(db):
+    store = demo_store()
+    engine = _engine(store)
+    calls = []
+
+    def stock_risk(limit=200):
+        calls.append(limit)
+        return ToolResult(
+            data={
+                "products": [
+                    {
+                        "id": 1,
+                        "ref": "SKU-ROTOR-01",
+                        "label": "Rotor Assembly",
+                        "stock": 12,
+                        "reorder_level": 50,
+                        "deficit": 38,
+                        "severity": "CRITICAL",
+                    }
+                ],
+                "count": 1,
+            },
+            record_type="Product",
+            record_id="stock:risk",
+            provenance="synapse_hosted_mcp",
+        )
+
+    engine.registry.register(
+        Capability(
+            id="dolibarr.stock_risk",
+            system="dolibarr",
+            title="Stock risk",
+            description="Products at or below their reorder level with a deterministic deficit.",
+            input_schema={
+                "type": "object",
+                "properties": {"limit": {"type": "integer"}},
+                "required": [],
+            },
+            handler=stock_risk,
+            provenance="synapse_hosted_mcp",
+        )
+    )
+
+    result = asyncio.run(
+        engine.run("Which products are at risk of a stock shortage?", "maya.lin")
+    )
+
+    assert calls == [200]
+    assert any(
+        e["tool"] == "dolibarr.stock_risk"
+        and e["retrieval_status"] == "CURRENT"
+        and e["provenance"] == "synapse_hosted_mcp"
+        for e in result["evidence"]
+    )
+    assert any(f["finding_type"] == "discovered_stock_risk" for f in result["findings"])
+    assert result["discovered_capabilities"][0]["capability"] == "dolibarr.stock_risk"
 
 
 def test_customer_360_links_dolibarr_and_gitea(db):

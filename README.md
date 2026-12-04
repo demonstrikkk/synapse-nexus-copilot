@@ -32,9 +32,14 @@ commands, server ids, and the local fallback.
 | Access control | **Implemented and verified** | backend auth middleware with an explicit public allowlist; single-use SSE stream tokens; demo seed off by default; live mode requires persistent secrets |
 | Synapse capability lifecycle | **Implemented and verified** | versioned registry, `--discover` adoption, `PENDING_REVIEW` gating, MCP session restart on refresh, strict reads with no direct fallback, and a registry review studio in the console |
 | Relationship graph | **Implemented and verified** | SQLite edges with source/target, method and `VERIFIED` / `PENDING` status; name mentions never become verified links |
-| Enterprise console | **Implemented and verified** | production build served by the API; investigation view shows coverage, freshness, verified links, registry version and blast radius; SSE uses a single-use stream token |
-| Test suite | **Implemented and verified** | `pytest -q` → 88 passed |
-| CI guard rails | **Implemented; workflow not yet observed on GitHub** | `.github/workflows/ci.yml` runs pytest, frontend build and `scripts/secret_scan.py`; the secret scan is clean locally |
+| Enterprise console | **Implemented and verified** | production build served by the API; investigation view shows coverage, freshness, verified links, registry version and blast radius; change timeline, relationship/impact explorer, approvals, capability studio and a notification centre; Playwright suite under Chromium and Pixel 7 |
+| Change intelligence | **Implemented and verified** | schema v10 change ledger with dedup, per-record ordering and deterministic graph impact; `/api/nexus/changes/*`; webhook secret enforced |
+| Audit integrity | **Implemented and verified** | schema v11 hash chain, `/api/nexus/audit/verify`, `scripts/verify_audit.py`; tampering test reports the first broken id |
+| Rate limiting | **Implemented and verified** | in-process sliding window per client + credential, `429` with `Retry-After` |
+| Backup and operations | **Implemented and verified** | `scripts/backup_control_db.py` (SQLite online backup, integrity check, SHA-256 sidecar) and `docs/OPERATIONS.md` |
+| Ground-truth questions | **Implemented and verified** | 30 questions in `docs/GROUND_TRUTH_QUESTIONS.md`; 14 deterministic checks in `tests/test_ground_truth.py` |
+| Test suite | **Implemented and verified** | `pytest -q` → 117 passed |
+| CI guard rails | **Implemented and verified** | `.github/workflows/ci.yml` runs pytest, frontend build and `scripts/secret_scan.py`; [run 47295564613](https://github.com/demonstrikkk/synapse-nexus-copilot/actions/runs/47295564613) passed both jobs |
 | Multi-model routing | **Implemented and verified** | Groq primary, SIE `DeepSeek-V4.1-Flash` fallback, SIE `bge-m3` semantic intent assist; `scripts/check_sie.py` passes against the live API |
 | End-to-end verifier | **Implemented and verified** | `scripts/verify_end_to_end.py` → 46/46 checks against the live stack |
 | Council pipeline (opt-in) | **Implemented and verified; not shown to beat the baseline** | `scripts/verify_council.py` → 26/26; measured at 13 model calls / 18k tokens / 39 s vs. 1 / 488 / 24 s for `v1`. See [docs/COUNCIL.md](docs/COUNCIL.md) |
@@ -148,7 +153,7 @@ The vendors are installed in this workspace and must be running first:
 |---|---|---|
 | Dolibarr | http://127.0.0.1:8081 | `nexusadmin` / `NexusDesk!2026` |
 | Gitea | http://127.0.0.1:3000 | `nexus-admin` / `nexus-desk-2026` |
-| MariaDB (Dolibarr) | http://127.0.0.1:3307 | `dolibarr` / `dolibarr-local-2026` |
+| MariaDB (Dolibarr) | http://127.0.0.1:3307 | `dolibarr` / `dolibarrpass` |
 
 ```powershell
 # 1. Python dependencies

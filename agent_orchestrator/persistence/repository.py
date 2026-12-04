@@ -600,6 +600,237 @@ def relationship_summary() -> Dict[str, Any]:
     }
 
 
+# ------------------------------------------------------------- source changes
+def _dedup_key(
+    source_system: str,
+    source_object_type: str,
+    source_record_id: str,
+    change_type: str,
+    occurred_at: str,
+    delivery_id: Optional[str],
+    payload: Dict[str, Any],
+) -> str:
+    import hashlib
+
+    if delivery_id:
+        material = f"{source_system}|{source_object_type}|{source_record_id}|{delivery_id}"
+    else:
+        material = "|".join(
+            [
+                source_system,
+                source_object_type,
+                str(source_record_id),
+                change_type,
+                occurred_at,
+                json.dumps(payload, sort_keys=True, default=str),
+            ]
+        )
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def record_source_change(
+    *,
+    source_system: str,
+    source_object_type: str,
+    source_record_id: str,
+    change_type: str,
+    occurred_at: str,
+    payload: Optional[Dict[str, Any]] = None,
+    delivery_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Persist one change event exactly once, with a per-record order.
+
+    The unique ``dedup_key`` is the idempotency boundary. A retried delivery
+    returns the original event and never increments the sequence.
+    """
+    payload = payload or {}
+    system = str(source_system).lower()
+    object_type = str(source_object_type).lower()
+    record_id = str(source_record_id)
+    dedup = _dedup_key(
+        system, object_type, record_id, change_type, occurred_at, delivery_id, payload
+    )
+    event_id = f"SCE-{dedup[:16].upper()}"
+    now = utc_now()
+
+    conn = get_conn()
+    try:
+        existing = conn.execute(
+            "SELECT * FROM source_change_events WHERE dedup_key = ?", (dedup,)
+        ).fetchone()
+        if existing:
+            result = _event_row(existing)
+            result["duplicate"] = True
+            return result
+
+        row = conn.execute(
+            "SELECT COALESCE(MAX(sequence), 0) AS seq, MAX(occurred_at) AS latest "
+            "FROM source_change_events WHERE source_system = ? AND source_object_type = ? "
+            "AND source_record_id = ?",
+            (system, object_type, record_id),
+        ).fetchone()
+        sequence = int(row["seq"]) + 1
+        latest = row["latest"]
+        status = "OUT_OF_ORDER" if latest and occurred_at < latest else "ACCEPTED"
+        conn.execute(
+            "INSERT INTO source_change_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                event_id,
+                dedup,
+                system,
+                object_type,
+                record_id,
+                change_type,
+                occurred_at,
+                now,
+                sequence,
+                delivery_id,
+                status,
+                json.dumps(payload, default=str),
+                "{}",
+                None,
+            ),
+        )
+        conn.commit()
+        stored = conn.execute(
+            "SELECT * FROM source_change_events WHERE event_id = ?", (event_id,)
+        ).fetchone()
+        result = _event_row(stored)
+        result["duplicate"] = False
+        return result
+    finally:
+        conn.close()
+
+
+def _event_row(row: Any) -> Dict[str, Any]:
+    item = dict(row)
+    item["payload"] = json.loads(item.get("payload") or "{}")
+    item["impact"] = json.loads(item.get("impact") or "{}")
+    return item
+
+
+def get_source_change(event_id: str) -> Optional[Dict[str, Any]]:
+    conn = get_conn()
+    try:
+        row = conn.execute(
+            "SELECT * FROM source_change_events WHERE event_id = ?", (event_id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    return _event_row(row) if row else None
+
+
+def list_source_changes(
+    *, limit: int = 100, source_system: Optional[str] = None
+) -> List[Dict[str, Any]]:
+    clauses: List[str] = []
+    params: List[Any] = []
+    if source_system:
+        clauses.append("source_system = ?")
+        params.append(str(source_system).lower())
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(max(1, min(int(limit), 500)))
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            f"SELECT * FROM source_change_events {where} ORDER BY received_at DESC LIMIT ?",
+            params,
+        ).fetchall()
+    finally:
+        conn.close()
+    return [_event_row(row) for row in rows]
+
+
+def source_change_impact(event: Dict[str, Any]) -> Dict[str, Any]:
+    """Deterministic graph neighbourhood of a changed record.
+
+    We do not guess. The impact is exactly the set of verified or pending
+    relationship edges that touch the changed record, plus the investigations
+    that recorded those edges.
+    """
+    system = event["source_system"]
+    record_id = str(event["source_record_id"])
+    conn = get_conn()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM relationships WHERE "
+            "(source_system = ? AND source_record_id = ?) OR "
+            "(target_system = ? AND target_record_id = ?) "
+            "ORDER BY created_at DESC",
+            (system, record_id, system, record_id),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    edges = [dict(row) for row in rows]
+    nodes = set()
+    investigations = set()
+    for edge in edges:
+        nodes.add(
+            (
+                edge["source_system"],
+                edge["source_object_type"],
+                str(edge["source_record_id"]),
+            )
+        )
+        nodes.add(
+            (
+                edge["target_system"],
+                edge["target_object_type"],
+                str(edge["target_record_id"]),
+            )
+        )
+        if edge.get("investigation_id"):
+            investigations.add(edge["investigation_id"])
+
+    return {
+        "changed": {
+            "system": system,
+            "object_type": event["source_object_type"],
+            "record_id": record_id,
+        },
+        "affected_nodes": [
+            {"system": s, "object_type": o, "record_id": r}
+            for s, o, r in sorted(nodes)
+        ],
+        "edges": [
+            {
+                "relationship_id": edge["relationship_id"],
+                "source": f"{edge['source_system']}:{edge['source_record_id']}",
+                "target": f"{edge['target_system']}:{edge['target_record_id']}",
+                "type": edge["relationship_type"],
+                "verification_status": edge["verification_status"],
+            }
+            for edge in edges
+        ],
+        "affected_investigations": sorted(investigations),
+        "verified_edges": sum(1 for edge in edges if edge["verification_status"] == "VERIFIED"),
+        "pending_edges": sum(1 for edge in edges if edge["verification_status"] == "PENDING"),
+        "formula": "impact = relationship edges touching the changed record; no inferred links",
+    }
+
+
+def refresh_source_change(event_id: str) -> Optional[Dict[str, Any]]:
+    event = get_source_change(event_id)
+    if not event:
+        return None
+    impact = source_change_impact(event)
+    conn = get_conn()
+    try:
+        conn.execute(
+            "UPDATE source_change_events SET status = 'REFRESHED', impact = ?, refreshed_at = ? "
+            "WHERE event_id = ?",
+            (json.dumps(impact, default=str), utc_now(), event_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    refreshed = get_source_change(event_id)
+    if refreshed:
+        refreshed["impact"] = impact
+    return refreshed
+
+
 # ---------------------------------------------------------------- model calls
 def record_model_invocation(
     *,

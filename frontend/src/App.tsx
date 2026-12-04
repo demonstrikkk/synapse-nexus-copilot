@@ -4,6 +4,9 @@ import { ApprovalsView, ExecutionsView } from './components/GovernanceViews';
 import { HomeView } from './components/HomeView';
 import { Icon, type IconName } from './components/icons';
 import { CustomerView, ExceptionsView, IntegrationsView, ObservabilityView } from './components/PlatformViews';
+import { ChangeTimelineView } from './components/ChangeTimelineView';
+import { NotificationsMenu } from './components/NotificationsMenu';
+import { RelationshipExplorerView } from './components/RelationshipExplorerView';
 import { CouncilView } from './components/CouncilView';
 import { SignInView } from './components/SignInView';
 import { WorkbenchView } from './components/WorkbenchView';
@@ -21,6 +24,8 @@ import type {
 type NavId =
   | 'workbench'
   | 'council'
+  | 'timeline'
+  | 'relationships'
   | 'approvals'
   | 'executions'
   | 'customers'
@@ -31,6 +36,8 @@ type NavId =
 const NAV: { id: NavId; label: string; group: string; icon: IconName }[] = [
   { id: 'workbench', label: 'Investigate', group: 'Operations', icon: 'investigate' },
   { id: 'council', label: 'Council', group: 'Operations', icon: 'shield' },
+  { id: 'timeline', label: 'Change timeline', group: 'Operations', icon: 'clock' },
+  { id: 'relationships', label: 'Relationships', group: 'Operations', icon: 'link' },
   { id: 'exceptions', label: 'Exception queue', group: 'Operations', icon: 'queue' },
   { id: 'approvals', label: 'Approvals', group: 'Operations', icon: 'seal' },
   { id: 'executions', label: 'Executions', group: 'Operations', icon: 'execution' },
@@ -260,7 +267,15 @@ export default function App() {
         </button>
       </div>
 
-      <NavList nav={nav} setNav={setNav} pending={pending} exceptions={exceptions.length} />
+      <NavList
+        nav={nav}
+        setNav={(id) => {
+          setNav(id);
+          setMobileNav(false);
+        }}
+        pending={pending}
+        exceptions={exceptions.length}
+      />
 
       {pending > 0 && (
         <button
@@ -363,6 +378,11 @@ export default function App() {
             <span className="hidden font-mono text-[9px] uppercase tracking-[0.1em] text-bone-700 xl:inline">
               {syncedAt ? `synced ${syncedAt}` : ''}
             </span>
+            <NotificationsMenu
+              pendingApprovals={pending}
+              exceptionCount={exceptions.length}
+              onNavigate={(target) => setNav(target as NavId)}
+            />
             <button
               type="button"
               onClick={loadCore}
@@ -398,6 +418,8 @@ export default function App() {
           <div className="mx-auto w-full max-w-[1440px]">
             {nav === 'workbench' && <WorkbenchView status={status} seed={seed} onApprovalsChanged={loadCore} />}
             {nav === 'council' && <CouncilView operator={operator} />}
+            {nav === 'timeline' && <ChangeTimelineView onInvestigate={investigate} />}
+            {nav === 'relationships' && <RelationshipExplorerView onInvestigate={investigate} />}
             {nav === 'exceptions' && (
               <ExceptionsView items={exceptions} notes={exceptionNotes} onInvestigate={investigate} />
             )}

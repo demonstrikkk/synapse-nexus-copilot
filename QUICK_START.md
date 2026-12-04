@@ -17,7 +17,7 @@ The vendors are installed locally:
 |---|---|---|
 | Dolibarr 24.0.3 | http://127.0.0.1:8081 | `nexusadmin` / `NexusDesk!2026` |
 | Gitea 28.4.0 | http://127.0.0.1:3000 | `nexus-admin` / `nexus-desk-2026` |
-| MariaDB 11.4 | `127.0.0.1:3307` | `dolibarr` / `dolibarr-local-2026` |
+| MariaDB 11.4 | `127.0.0.1:3307` | `dolibarr` / `dolibarrpass` |
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt

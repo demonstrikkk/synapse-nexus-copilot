@@ -17,6 +17,7 @@ limitation instead of inventing a value.
 from __future__ import annotations
 
 import json
+import asyncio
 import logging
 import re
 import time
@@ -34,7 +35,8 @@ from ..intelligence import entity_resolution
 from ..intelligence.intent import IntentResult, classify
 from ..intelligence.llm import LLMClient
 from ..persistence import repository
-from .capabilities import CapabilityError, CapabilityRegistry, ToolResult
+from . import adaptive
+from .capabilities import CapabilityError, CapabilityRegistry, ToolResult, known_capability_ids
 
 LOGGER = logging.getLogger(__name__)
 
@@ -159,6 +161,14 @@ class InvestigationEngine:
         except Exception as exc:  # never lose the partial evidence trail
             state["limitations"].append(f"Investigation stopped early: {exc}")
             await self._emit(inv_id, "investigation.failed", {"error": str(exc)}, emit)
+
+        # Bounded adaptive pass. The fixed workflow stays authoritative; this
+        # only fills evidence gaps with review-approved capabilities and records
+        # where the answer is still incomplete.
+        try:
+            await self._adaptive_pass(state, intent, emit)
+        except Exception as exc:  # an adaptive failure must not lose the answer
+            state["limitations"].append(f"Adaptive pass skipped: {exc}")
 
         result = self._build_result(state, intent, elapsed_ms=round((time.perf_counter() - started) * 1000, 1))
         self._persist(inv_id, state, result)
@@ -303,6 +313,98 @@ class InvestigationEngine:
             "tool.call_completed",
             {"capability": capability_id, "evidence_id": record.evidence_id, "latency_ms": latency, "step": sequence},
             emit,
+        )
+        return result
+
+    # ------------------------------------------------------- adaptive discovery
+    def _select_discovered_capability(
+        self,
+        state: Dict[str, Any],
+        *,
+        system: str,
+        keywords: tuple,
+        exclude: tuple = (),
+    ) -> Optional[Dict[str, Any]]:
+        """Pick an enabled, reviewed capability that was not in the source contract.
+
+        The selector deliberately ignores the hand-written capabilities: those are
+        already used by the fixed workflow. It matches on the descriptor Synapse
+        actually returned (id, title, description), so a newly discovered tool can
+        take part without editing a tool list.
+        """
+        used = {str(step.get("capability")) for step in state.get("steps", [])}
+        for descriptor in self.registry.descriptors():
+            capability_id = str(descriptor.get("id") or "")
+            if descriptor.get("system") != system or not descriptor.get("read_only", True):
+                continue
+            if capability_id in known_capability_ids() or capability_id in used or capability_id in exclude:
+                continue
+            haystack = " ".join(
+                str(descriptor.get(key) or "") for key in ("id", "title", "description")
+            ).lower()
+            if any(keyword in haystack for keyword in keywords):
+                return descriptor
+        return None
+
+    @staticmethod
+    def _arguments_for_descriptor(descriptor: Dict[str, Any]) -> Dict[str, Any]:
+        properties = (descriptor.get("input_schema") or {}).get("properties") or {}
+        arguments: Dict[str, Any] = {}
+        if "limit" in properties:
+            arguments["limit"] = 200
+        return arguments
+
+    async def _augment_with_discovered_capability(
+        self,
+        state: Dict[str, Any],
+        emit: Emit,
+        *,
+        system: str,
+        keywords: tuple,
+        finding_type: str,
+        exclude: tuple = (),
+    ) -> Optional[ToolResult]:
+        """Invoke one reviewed discovered capability and cite its output as evidence."""
+        descriptor = self._select_discovered_capability(
+            state, system=system, keywords=keywords, exclude=exclude
+        )
+        if descriptor is None:
+            return None
+        capability_id = str(descriptor["id"])
+        result = await self._call(
+            state,
+            capability_id,
+            self._arguments_for_descriptor(descriptor),
+            emit,
+            required=False,
+        )
+        if result is None:
+            return None
+        rows = _rows(result)
+        evidence_ids = _evidence_for(state, capability_id)
+        state.setdefault("discovered_capabilities", []).append(
+            {
+                "capability": capability_id,
+                "title": descriptor.get("title"),
+                "provenance": descriptor.get("provenance"),
+                "records": len(rows),
+                "evidence_ids": evidence_ids,
+            }
+        )
+        state["findings"].append(
+            _finding(
+                finding_type,
+                evidence_model.SOURCE_FACT,
+                "HIGH" if rows else "INFO",
+                f"Reviewed discovered capability {capability_id} returned {len(rows)} matching record(s).",
+                evidence_ids,
+                0.75 if rows else 0.1,
+                {
+                    "capability": capability_id,
+                    "records": len(rows),
+                    "provenance": descriptor.get("provenance"),
+                },
+            )
         )
         return result
 
@@ -525,6 +627,18 @@ class InvestigationEngine:
         products_result = await self._call(state, "dolibarr.list_products", {"limit": 100}, emit)
         products = _rows(products_result)
         state["products"] = products
+
+        # If an operator has reviewed a newly discovered stock-risk capability,
+        # use it as an additional, independently cited view. The fixed workflow
+        # below still computes the deterministic result, so a missing discovery
+        # never weakens the answer.
+        await self._augment_with_discovered_capability(
+            state,
+            emit,
+            system="dolibarr",
+            keywords=("stock", "shortage", "reorder", "risk"),
+            finding_type="discovered_stock_risk",
+        )
 
         low = [
             p
@@ -1397,6 +1511,85 @@ class InvestigationEngine:
         self._persist(inv_id, state, result)
         return result
 
+    async def _adaptive_pass(
+        self, state: Dict[str, Any], intent: IntentResult, emit: Emit
+    ) -> None:
+        """Fill evidence gaps with at most a bounded set of reviewed capabilities.
+
+        The plan is built from evidence properties, not tool names, so it stays
+        correct when a discovered capability replaces or supplements a fixed one.
+        """
+        plan = adaptive.build_plan(
+            state, intent.intent, max_tool_calls=self.limits.max_tool_calls
+        )
+        gaps = plan["gaps"]
+        plan["contradictions"] = adaptive.detect_contradictions(state.get("evidence") or [])
+        if not gaps:
+            state["plan"] = plan
+            return
+
+        used = [str(step.get("capability")) for step in state.get("steps", [])]
+        followups = adaptive.select_followups(
+            self.registry.descriptors(), gaps, used
+        )
+        plan["followups"] = followups
+        state["plan"] = plan
+
+        if not followups:
+            return
+
+        await self._emit(
+            state["investigation_id"],
+            "investigation.adaptive_plan",
+            {"gaps": gaps, "followups": followups},
+            emit,
+        )
+
+        # The follow-ups are independent reads, so invoke them together. Each
+        # call reserves its own step sequence before awaiting, keeping the
+        # recorded order stable while the network reads overlap.
+        results = await asyncio.gather(
+            *[
+                self._call(
+                    state,
+                    item["capability"],
+                    item["arguments"],
+                    emit,
+                    required=False,
+                )
+                for item in followups
+            ]
+        )
+
+        for item, result in zip(followups, results):
+            rows = _rows(result)
+            evidence_ids = _evidence_for(state, item["capability"])
+            state["findings"].append(
+                _finding(
+                    "adaptive_followup",
+                    evidence_model.SOURCE_FACT,
+                    "MEDIUM" if rows else "INFO",
+                    (
+                        f"Adaptive follow-up {item['capability']} answered the "
+                        f"'{item['gap']}' evidence gap with {len(rows)} record(s)."
+                    ),
+                    evidence_ids,
+                    0.6 if rows else 0.05,
+                    {
+                        "capability": item["capability"],
+                        "gap": item["gap"],
+                        "records": len(rows),
+                    },
+                )
+            )
+            if not rows:
+                state["limitations"].append(
+                    f"Adaptive follow-up {item['capability']} returned no records for the '{item['gap']}' gap."
+                )
+
+        plan["budget"]["used"] = int(state.get("tool_calls") or 0)
+        plan["remaining_gaps"] = adaptive.detect_gaps(state, intent.intent)
+
     def _build_result(self, state: Dict[str, Any], intent: IntentResult, *, elapsed_ms: float) -> Dict[str, Any]:
         evidence = state.get("evidence", [])
         steps = state.get("steps", [])
@@ -1493,6 +1686,8 @@ class InvestigationEngine:
             "evidence": evidence,
             "steps": state.get("steps", []),
             "limitations": state.get("limitations", []),
+            "discovered_capabilities": state.get("discovered_capabilities", []),
+            "plan": state.get("plan"),
             "summary_facts": state.get("summary_facts", {}),
             "tool_calls": state.get("tool_calls", 0),
             "elapsed_ms": elapsed_ms,

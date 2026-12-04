@@ -78,6 +78,42 @@ tool schema. Synapse 0.1.9 types path parameters as strings even when the
 FastAPI route declares an integer, so `get_sales_order(order_id=1)` is adapted at
 the boundary instead of weakening either contract.
 
+### Discovery and review lifecycle
+
+A build or refresh never silently adds a callable tool:
+
+1. `synapse build --auto --discover` (hosted or local) records the build and the
+   tool contracts it actually returned.
+2. Adoption bumps the registry version. Every tool that was not already approved
+   is inserted with `review_status = PENDING_REVIEW` and `enabled = false`.
+3. The MCP session is restarted, so the runtime sees the new tool list only after
+   it has been recorded.
+4. An administrator or operations manager reviews the capability in the console
+   (`POST /api/nexus/capabilities/{id}/review`). Enabling it is audited; the
+   registry is invalidated so the next investigation picks it up.
+5. An enabled, non-built-in capability may be invoked by the adaptive pass and
+   its output is stored as evidence with the same provenance rules as any other
+   tool. A tool that is not enabled is never called.
+
+The registry keeps previous versions (`GET /api/nexus/capabilities/registry?version=N`)
+so a reviewer can see what changed without losing the active contract.
+
+### Adaptive investigation
+
+Fixed workflows remain the backbone. After a workflow completes, a bounded
+adaptive pass (`orchestration/adaptive.py`) runs:
+
+- it derives the evidence needs of the question and detects which needs the
+  fixed workflow did not cover;
+- it selects at most two reviewed, enabled capabilities and invokes them in
+  parallel within the same budgets;
+- it records the plan, the findings, the remaining gaps and any contradiction
+  between sources;
+- it is non-fatal: a failed follow-up becomes a limitation, not a failed
+  investigation.
+
+The pass cannot invent a tool, bypass RBAC, or widen the tool-call budget.
+
 ## 3. Evidence model
 
 Every fact the investigation uses is an evidence record:

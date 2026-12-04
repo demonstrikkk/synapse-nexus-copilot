@@ -371,18 +371,22 @@ def run(keep: bool = False) -> int:
         _wait(f"http://127.0.0.1:{NEXUS_PORT}/api/nexus/status", timeout=120, label="nexus api")
 
         with httpx.Client(base_url=f"http://127.0.0.1:{NEXUS_PORT}", timeout=600.0) as anon:
-            status = anon.get("/api/nexus/status").json()
-            checks.expect("Dolibarr reports CONNECTED", status["dolibarr"]["status"] == "CONNECTED", status["dolibarr"].get("detail"))
-            checks.expect("Gitea reports CONNECTED", status["gitea"]["status"] == "CONNECTED", status["gitea"].get("detail"))
-            checks.expect("Synapse CLI reports AVAILABLE", status["synapse"]["status"] == "AVAILABLE", status["synapse"].get("status"))
-
             analyst_token = _login(anon, "junior.analyst", "analyst-2026")
             ops_token = _login(anon, "maya.lin", "ops-manager-2026")
             finance_token = _login(anon, "arjun.mehta", "finance-2026")
 
-        expected_provenance = _provenance_expectation(status)
-
         with _authorized(ops_token) as ops:
+            # The detailed status (config snapshot, counts, builds) is operator
+            # data, so it is fetched with the operator token rather than
+            # anonymously. The public /api/nexus/health summary is what the
+            # sign-in screen uses.
+            status = ops.get("/api/nexus/status").json()
+            checks.expect("Dolibarr reports CONNECTED", status["dolibarr"]["status"] == "CONNECTED", status["dolibarr"].get("detail"))
+            checks.expect("Gitea reports CONNECTED", status["gitea"]["status"] == "CONNECTED", status["gitea"].get("detail"))
+            checks.expect("Synapse CLI reports AVAILABLE", status["synapse"]["status"] == "AVAILABLE", status["synapse"].get("status"))
+
+            expected_provenance = _provenance_expectation(status)
+
             integrations = ops.get("/api/nexus/integrations").json()
             for integration in integrations["integrations"]:
                 build = integration["latest_build"]
@@ -457,7 +461,11 @@ def run(keep: bool = False) -> int:
                 ),
                 comment_action,
             )
-            approval = _propose(ops, support["investigation_id"], comment_action["action_id"])
+            # Separation of duties: the requester must not be the approver. The
+            # analyst requests the comment and the operations manager approves
+            # it, which also exercises the denied path below.
+            with _authorized(analyst_token) as analyst:
+                approval = _propose(analyst, support["investigation_id"], comment_action["action_id"])
             checks.expect(
                 "approval is signed and pending",
                 approval["status"] == "PENDING_APPROVAL" and len(approval["approval_signature"]) == 64,

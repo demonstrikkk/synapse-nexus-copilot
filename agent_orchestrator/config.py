@@ -293,6 +293,9 @@ class Settings:
     # explicitly; they are not part of the live product.
     legacy_sandbox: bool = False
     stream_token_ttl_seconds: int = 60
+    webhook_secret: str = ""
+    # Requests per minute per credential/IP. 0 disables the in-process limiter.
+    rate_limit_per_minute: int = 300
     dolibarr_adapter_url: str = "http://127.0.0.1:8121"
     gitea_adapter_url: str = "http://127.0.0.1:8122"
 
@@ -455,6 +458,8 @@ def get_settings() -> Settings:
         or "Bootstrap Administrator",
         investigation_mode=(_env("NEXUS_INVESTIGATION_MODE", default_mode).lower() or default_mode),
         legacy_sandbox=_env_bool("NEXUS_LEGACY_SANDBOX", False),
+        webhook_secret=_env("NEXUS_WEBHOOK_SECRET"),
+        rate_limit_per_minute=_env_int("NEXUS_RATE_LIMIT_PER_MINUTE", 300),
         dolibarr=DolibarrConfig(
             base_url=_env("DOLIBARR_BASE_URL").rstrip("/"),
             api_key=_env("DOLIBARR_API_KEY"),

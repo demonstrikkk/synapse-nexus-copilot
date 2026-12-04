@@ -66,6 +66,19 @@ export interface StatusResponse {
   supported_actions: string[];
 }
 
+export interface HealthResponse {
+  mode: string;
+  dolibarr: Pick<HealthSystem, 'status'>;
+  gitea: Pick<HealthSystem, 'status'>;
+  synapse: Pick<HealthSystem, 'status'> & {
+    mcp?: { hosted_ready?: boolean; transport_mode?: string };
+  };
+  llm: Pick<HealthSystem, 'status'> & { provider?: string; model?: string };
+  council: { status: string };
+  missing_live_requirements: string[];
+  missing_write_requirements: string[];
+}
+
 export interface EvidenceRecord {
   evidence_id: string;
   investigation_id: string;
@@ -524,4 +537,65 @@ export interface CouncilStatus {
   forged_tools: { tool_id: string; name: string; status: string; validation: Record<string, unknown> }[];
   recent_runs: { run_id: string; query: string; variant: string; decision: string; status: string; agreement: number; confidence: number; total_tokens: number; elapsed_ms: number; created_at: string }[];
   model: Record<string, unknown>;
+}
+
+export interface ChangeNode {
+  system: string;
+  object_type: string;
+  record_id: string;
+}
+
+export interface ChangeImpact {
+  changed: ChangeNode;
+  affected_nodes: ChangeNode[];
+  edges: {
+    relationship_id: string;
+    source: string;
+    target: string;
+    type: string;
+    verification_status: string;
+  }[];
+  affected_investigations: string[];
+  verified_edges: number;
+  pending_edges: number;
+  formula: string;
+}
+
+export interface SourceChangeEvent {
+  event_id: string;
+  source_system: string;
+  source_object_type: string;
+  source_record_id: string;
+  change_type: string;
+  occurred_at: string;
+  received_at: string;
+  sequence: number;
+  delivery_id?: string | null;
+  status: string;
+  payload: Record<string, unknown>;
+  impact: ChangeImpact | Record<string, never>;
+  refreshed_at?: string | null;
+}
+
+export interface RelationshipRow {
+  relationship_id: string;
+  source_system: string;
+  source_object_type: string;
+  source_record_id: string;
+  target_system: string;
+  target_object_type: string;
+  target_record_id: string;
+  relationship_type: string;
+  match_method: string;
+  verification_status: string;
+  evidence: string;
+  investigation_id?: string | null;
+  last_verified_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RelationshipResponse {
+  summary: { total: number; verified: number; pending: number; rejected: number };
+  relationships: RelationshipRow[];
 }

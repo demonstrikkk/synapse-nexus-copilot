@@ -27,6 +27,12 @@ jobs:
         run: python scripts/secret_scan.py
       - name: Test
         run: python -m pytest -q
+      - name: Audit chain and backup smoke test
+        env:
+          SYNAPSE_CONTROL_DB_PATH: ${{ runner.temp }}/ci_control.db
+        run: |
+          python scripts/verify_audit.py
+          python scripts/backup_control_db.py --out "${{ runner.temp }}/backups" --keep 1
 
   frontend:
     runs-on: ubuntu-latest
@@ -44,3 +50,7 @@ jobs:
         run: npm ci
       - name: Build
         run: npm run build
+      - name: Install Playwright browser
+        run: npx playwright install --with-deps chromium
+      - name: Browser tests
+        run: npx playwright test

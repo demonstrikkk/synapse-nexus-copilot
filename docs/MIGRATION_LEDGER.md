@@ -41,8 +41,8 @@ Status vocabulary:
 | 3. MCP servers over stdio | IMPLEMENTED AND VERIFIED | Hosted servers reached through `@2ndbrainlabs-ai/synapse-mcp`; provenance `synapse_hosted_mcp` observed in live investigation evidence. Local generated servers also verified with provenance `mcp_stdio_tool` |
 | 4. Governed execution | IMPLEMENTED AND VERIFIED | Gitea comment and Dolibarr supplier order: proposal → signature → RBAC → execute → re-fetch → postconditions → receipt |
 | 5. Investigation workflows | IMPLEMENTED AND VERIFIED | `fulfilment`, `support_escalation`, `inventory`, `customer_360`, and deterministic `blast_radius`; tests cover exact-SKU linkage and refusal to guess from a name |
-| 6. Frontend console | IMPLEMENTED AND VERIFIED | production build (41 modules, 259.67 kB JS / 38.18 kB CSS) served by the API; investigation view renders coverage, freshness, verified links, registry version and blast radius; Integrations view hosts the capability registry/review studio; SSE uses a minted single-use stream token |
-| 7. Test suite | IMPLEMENTED AND VERIFIED | `pytest -q` → **88 passed, 4 warnings** (observed 2026-12-04) |
+| 6. Frontend console | IMPLEMENTED AND VERIFIED | production build (44 modules, 277.57 kB JS / 39.19 kB CSS) served by the API; investigation view renders coverage, freshness, verified links, registry version and blast radius; Capability Studio supports registry-version switching, per-capability detail and review; Change timeline, Relationship explorer and a notification centre are wired in; SSE uses a minted single-use stream token |
+| 7. Test suite | IMPLEMENTED AND VERIFIED | `pytest -q` → **117 passed, 4 warnings** (observed 2026-12-04) |
 | 8. End-to-end verification | IMPLEMENTED BUT NOT VERIFIED IN THIS PASS | the live stack was not running locally during this pass; re-run `scripts/verify_end_to_end.py` → previously 46/46, and `scripts/verify_council.py` → previously 26/26 |
 | 9. Live vendor instances | IMPLEMENTED BUT NOT VERIFIED IN THIS PASS | Dolibarr 24.0.3 and Gitea 28.4.0 remain the pinned targets; their containers/processes were stopped when this pass ran |
 | 10. Multi-model routing | IMPLEMENTED AND VERIFIED | `scripts/check_sie.py` → models, 1024-dim encode, chat completion, semantic intent assist |
@@ -51,7 +51,15 @@ Status vocabulary:
 | 13. P0 investigation integrity | IMPLEMENTED AND VERIFIED | no supplier fallback, name mentions stay candidates, failed calls keep attempted transport, confidence is decomposed into coverage/freshness/verified links |
 | 14. P1 Synapse capability lifecycle | IMPLEMENTED AND VERIFIED | versioned registry, adoption after build, new tools `PENDING_REVIEW` until reviewed, MCP session restart on refresh, strict mode strips direct capabilities; `tests/test_v4_capability_adoption.py` |
 | 15. P2 relationship graph | IMPLEMENTED AND VERIFIED | SQLite `relationships` table (schema v9) with source/target, method, verification status and last-verified time; investigations persist verified edges and keep candidates `PENDING`; `GET /api/nexus/relationships` |
-| 16. CI guard rails | IMPLEMENTED AND VERIFIED LOCALLY | `.github/workflows/ci.yml` runs pytest + frontend build + secret scan; `python scripts/secret_scan.py` → clean locally |
+| 16. CI guard rails | IMPLEMENTED AND VERIFIED | `.github/workflows/ci.yml` runs pytest, secret scan, audit/backup smoke test, frontend build and the Playwright suite; [GitHub Actions run 47295564613](https://github.com/demonstrikkk/synapse-nexus-copilot/actions/runs/47295564613) passed the earlier two jobs (observed 2026-12-04). The expanded workflow has not yet run on GitHub |
+| 17. P4 new-tool discovery | PARTIALLY IMPLEMENTED | a real read-only `/stock/risk` view exists in the Dolibarr adapter and is unit-tested; a discovered capability is invoked by the engine and cited as evidence (`tests/test_v4_investigation.py`). The live `synapse build --auto --discover` → `PENDING_REVIEW` → review → invoke run is still pending because the vendor containers were being recreated during this pass |
+| 18. P5 adaptive investigation | IMPLEMENTED AND VERIFIED | `agent_orchestrator/orchestration/adaptive.py` states evidence needs per intent, detects gaps, selects at most two review-approved follow-ups (discovered first), runs them, flags contradictions and returns the plan with remaining gaps; `tests/test_adaptive.py` |
+| 19. P6 temporal intelligence | IMPLEMENTED AND VERIFIED | schema v10 `source_change_events` with unique dedup key, per-record sequence, `OUT_OF_ORDER` marking, `POST /api/nexus/changes/ingest`, list/detail/refresh routes, deterministic graph impact; `tests/test_source_changes.py`. Real vendor webhook wiring is not configured |
+| 20. P7 operator UX and browser tests | IMPLEMENTED AND VERIFIED | Change timeline, Relationship/impact explorer, approvals, Capability Studio (version selector, detail rows, review confirmation), notification centre and blast-radius surfaces; public secret-free `/api/nexus/health` feeds the sign-in state; `frontend/e2e/nexus.spec.ts` under Chromium and Pixel 7 → **15 passed, 1 skipped** (desktop-only mobile-nav test skipped on desktop) |
+| 21. P8 audit integrity | IMPLEMENTED AND VERIFIED | schema v11 `prev_hash`/`entry_hash` chain; `GET /api/nexus/audit/verify` and `scripts/verify_audit.py`; tampering test flips an outcome and the verifier reports the first broken id |
+| 22. P8 rate limiting | IMPLEMENTED AND VERIFIED | in-process sliding window per client+credential, `NEXUS_RATE_LIMIT_PER_MINUTE` (default 300), `429` with `Retry-After`; test exercises the reject path |
+| 23. P8 backup and operations | IMPLEMENTED AND VERIFIED | `scripts/backup_control_db.py` uses the SQLite online backup API, integrity-checks the copy, writes a SHA-256 sidecar and prunes; executed against a temporary control DB. `docs/OPERATIONS.md` covers TLS, rotation, restore and known limits |
+| 24. Ground-truth question set | IMPLEMENTED AND VERIFIED | 30 cross-system questions with expected records, arithmetic and uncertainty rules in `docs/GROUND_TRUTH_QUESTIONS.md`; 14 deterministic checks in `tests/test_ground_truth.py` (observed passing) |
 
 ## Live vendors
 
@@ -60,7 +68,7 @@ Status vocabulary:
 | Dolibarr REST adapter | IMPLEMENTED AND VERIFIED | exercised over real HTTP against 24.0.3 |
 | Gitea REST adapter | IMPLEMENTED AND VERIFIED | exercised over real HTTP against 28.4.0 |
 | Read/write credential separation | IMPLEMENTED AND VERIFIED | `nexus-reader` vs `nexus-writer`; `nexus-read` vs `nexus-write` tokens. Read credential rejected with `403` on write (asserted by the verifier) |
-| Demo data | IMPLEMENTED AND VERIFIED | `scripts/seed_vendors.py`, idempotent; Apex `CU-APEX-001`, Northwind `CU-NORTH-002`, Meridian `SUPPLIER-MER-001`, `SKU-ROTOR-01`, `SKU-BEARING-02`, sales order `SO2612-0001`, Gitea issues #1/#2 |
+| Demo data | IMPLEMENTED AND VERIFIED | `scripts/seed_vendors.py`, idempotent; Apex `CU-APEX-001`, Northwind `CU-NORTH-002`, Meridian `SUP-MER-001`, `SKU-ROTOR-01`, `SKU-BEARING-02`, sales order `SO2612-0001`, Gitea issues #1/#2/#3 (issue #1 names `SKU-ROTOR-01`; issue #3 names no SKU, so it exercises the refusal path) |
 | Hosted MCP reachability | IMPLEMENTED AND VERIFIED | the bridge calls `http://127.0.0.1:8121/8122` from this machine; 4 Dolibarr + 1 Gitea evidence rows returned `CURRENT` |
 
 ## Observed live runs
@@ -159,10 +167,10 @@ verified against a live system. The product path is the **auto** track only.
 | Gap | Status | Notes |
 |---|---|---|
 | Live end-to-end verifier after the hardening pass | BLOCKED BY ENVIRONMENT IN THIS PASS | Dolibarr/Gitea were not running locally, so the previously observed 46/46 was not re-executed; start the pinned vendors and run `scripts/verify_end_to_end.py` |
-| CI workflow observed on GitHub | IMPLEMENTED BUT NOT VERIFIED REMOTELY | `.github/workflows/ci.yml` exists and the same commands pass locally; the workflow itself has not been observed running on GitHub |
-| Full click-through browser suite | PARTIALLY IMPLEMENTED | the built console is rendered and asserted in a headless browser (Edge `--dump-dom`); Playwright is not installed, so there is no scripted multi-step click-through |
+| CI workflow observed on GitHub | IMPLEMENTED AND VERIFIED | [Run 47295564613](https://github.com/demonstrikkk/synapse-nexus-copilot/actions/runs/47295564613) passed both the backend and frontend jobs |
+| Full click-through browser suite | IMPLEMENTED AND VERIFIED | `frontend/e2e/nexus.spec.ts` under Chromium and Pixel 7 → **15 passed, 1 desktop-only skip** (observed 2026-12-04); runs against the production build with a mocked API, not live vendors |
 | Hosted build from a remote machine | BLOCKED BY EXTERNAL DEPENDENCY | the hosted runner must reach the adapter. It reaches `127.0.0.1` from this machine; a remote deployment needs a public adapter URL |
 | Seed credentials shown on the sign-in screen | IMPLEMENTED, DEMO-ONLY | remove before any real deployment |
 | Gitea / Dolibarr behind TLS | NOT IMPLEMENTED | both run over plain HTTP locally; the clients support `verify_tls` |
-| Rate limiting on the console API | NOT IMPLEMENTED | out of scope for this task |
+| Rate limiting on the console API | IMPLEMENTED AND VERIFIED | in-process per-replica limiter; a multi-replica deployment still needs a gateway quota (`docs/OPERATIONS.md`) |
 | Multi-tenant isolation | NOT IMPLEMENTED | single-tenant by design |
